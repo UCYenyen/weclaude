@@ -7,6 +7,7 @@ import { all, get, run, now, sha256, randomToken, hashPassword, checkPassword, t
 import { postMessage, bus, emitProject, agentState, forgetAgent } from './core.js';
 import { MSG_SELECT } from './mcp.js';
 import { approveDevice, saveUpload } from './agent-api.js';
+import { activityOf, forgetActivity } from './activity.js';
 
 export const web = new Hono();
 const SECURE = (process.env.PUBLIC_URL || '').startsWith('https://');
@@ -216,6 +217,7 @@ japi.get('/p/:pid/state', (c) => {
   const agents = all(`SELECT a.*, u.username AS owner FROM agents a JOIN users u ON u.id=a.user_id WHERE a.project_id=? AND a.active=1 ORDER BY u.username, a.name`, p.id).map((a) => ({
     id: a.id, owner: a.owner, name: a.name, task: a.task, platform: a.platform, state: agentState(a), approval: agentState(a) !== 'offline' ? a.approval : null,
     topics: all('SELECT topic_id FROM agent_topics WHERE agent_id=?', a.id).map((r) => r.topic_id), version: a.version,
+    activity: activityOf(a.id),
   }));
   return c.json({
     project: { id: p.id, name: p.name, round_s: Math.round(p.round_ms / 1000), role: p.role },
@@ -286,13 +288,19 @@ japi.post('/t/:tid/summary', async (c) => {
 japi.post('/t/:tid/upload', async (c) => {
   const x = topicFor(c, c.req.param('tid'));
   if (!x) return bad(c, 'No such topic', 404);
-  const f = await c.req.parseBody();
-  if (!f.file || typeof f.file === 'string') return bad(c, 'No file');
-  if (f.file.size > Number(process.env.MAX_UPLOAD_MB || 50) * 1048576) return bad(c, 'File too large', 413);
+  // One or more files sent together with one message: each file is its own post, and the text rides on the last one.
+  const f = await c.req.parseBody({ all: true });
+  const files = [f.file].flat().filter((x) => x && typeof x !== 'string');
+  if (!files.length) return bad(c, 'No file');
+  if (files.length > 10) return bad(c, 'At most 10 files at once');
+  const max = Number(process.env.MAX_UPLOAD_MB || 50) * 1048576;
+  if (files.some((x) => x.size > max)) return bad(c, 'File too large', 413);
   const u = c.get('user');
-  const { id, seq } = await saveUpload(x.t, f.file, { userId: u.id, agentId: null }, String(f.text || ''));
-  markRead('u', u.id, x.t.id, seq);
-  return c.json({ id, seq });
+  const text = String([f.text].flat()[0] || '');
+  let last;
+  for (const [i, file] of files.entries()) last = await saveUpload(x.t, file, { userId: u.id, agentId: null }, i === files.length - 1 ? text : '');
+  markRead('u', u.id, x.t.id, last.seq);
+  return c.json({ id: last.id, seq: last.seq, files: files.length });
 });
 
 japi.delete('/t/:tid', (c) => {
@@ -378,6 +386,7 @@ japi.post('/agents/:id/remove', (c) => {
   if (p.role !== 'owner' && a.user_id !== c.get('user').id) return bad(c, 'Only its owner or the project owner can remove an agent', 403);
   run('UPDATE agents SET active=0, session=NULL WHERE id=?', a.id);
   forgetAgent(a.id);
+  forgetActivity(a.id);
   emitProject(p.id, { type: 'agents' });
   return c.json({ ok: true });
 });

@@ -239,6 +239,20 @@ cmd_state() {
   curl -sS -m 3 -o /dev/null -X POST -H 'content-type: application/json' -H "Authorization: Bearer $(cat "$TOKEN_FILE")" -H "X-Weclaude-Session: $SESSION" -H "X-Weclaude-Version: $(client_version)" --data "$body" "$SERVER/api/agent/state" 2>/dev/null || true
 }
 
+# PreToolUse: reports the tool step to the server, which shows it live on the web. Runs detached so the tool never waits on the network.
+cmd_hook() {
+  local event=${1:-} input session
+  input=$(cat)
+  [[ $event == PreToolUse ]] || return 0
+  session=$(json_field session_id <<<"$input")
+  [[ -n $session ]] && SESSION=$session
+  [[ -n $SESSION && -f $TOKEN_FILE && -f $STATE_DIR/joined-$SESSION ]] || return 0
+  (
+    printf '%s' "$input" | head -c 200000 | curl -sS -m 5 -o /dev/null -X POST -H 'content-type: application/json' -H "Authorization: Bearer $(cat "$TOKEN_FILE")" -H "X-Weclaude-Session: $SESSION" -H "X-Weclaude-Version: $(client_version)" --data-binary @- "$SERVER/api/agent/activity"
+  ) </dev/null >/dev/null 2>&1 &
+  return 0
+}
+
 # Stdio MCP server: forwards each JSON-RPC line to the server with this device's token and session id.
 cmd_mcp() {
   while IFS= read -r line; do
@@ -456,7 +470,7 @@ case ${1:-} in
   relay) cmd_relay ;;
   session-start) shift; cmd_session_start "$@" ;;
   # Events the hook config registers ahead of use, so a later version can act on them without a session restart.
-  hook) cat >/dev/null ;;
+  hook) shift; cmd_hook "$@" ;;
   reload) cmd_reload ;;
   version) cmd_version ;;
   *) echo "usage: weclaude login | logout | join <project> [name] | default-name | topic <topic> | leave <topic> | leave --project | rename <name> | status | call <tool> [json] | reload | version | hook <event> | upload <topic> <file> [text] | download <file id> <path> | watch | wait | listen | mcp | relay | session-start <plugin root>" >&2; exit 2 ;;

@@ -5,6 +5,9 @@ import { writeFile } from 'node:fs/promises';
 import { all, get, run, now, tx, sha256, randomToken, topicPath, username, DATA_DIR } from './db.js';
 import { handleRpc, resolveTopic, projectTopics, statusText, ToolError } from './mcp.js';
 import { postMessage, addWatcher, turnEnded, forgetAgent, emitProject, addNotification, agentState } from './core.js';
+import { stepFromHook, turnStart, turnStep, turnEnd, activityOf, forgetActivity } from './activity.js';
+
+const emitActivity = (agent) => emitProject(agent.project_id, { type: 'activity', agent: agent.id, activity: activityOf(agent.id) });
 
 export const api = new Hono();
 const PUBLIC_URL = () => process.env.PUBLIC_URL || '';
@@ -133,6 +136,7 @@ api.post('/agent/leave', async (c) => {
   if (!body.topic) {
     run(`UPDATE agents SET active=0, session=NULL, state='idle', approval=NULL WHERE id=?`, agent.id);
     forgetAgent(agent.id);
+    forgetActivity(agent.id);
     emitProject(agent.project_id, { type: 'agents' });
     return text(c, `Left ${pname}. ${user.username}/${agent.name} keeps its topics and read state if it joins again under that name.`);
   }
@@ -167,9 +171,27 @@ api.post('/agent/state', async (c) => {
   const state = body.state === 'thinking' ? 'thinking' : 'idle';
   const approval = body.approval ? String(body.approval).slice(0, 500) : null;
   run('UPDATE agents SET state=?, state_at=?, approval=? WHERE id=?', state, now(), approval, agent.id);
+  if (state === 'thinking' ? turnStart(agent.id) : turnEnd(agent.id)) emitActivity(agent);
   if (approval) addNotification(user.id, agent.project_id, null, null, `${user.username}/${agent.name} waits for your approval: ${approval}`);
   emitProject(agent.project_id, { type: 'agents' });
   if (state === 'idle') turnEnded(agent.id);
+  return c.body(null, 204);
+});
+
+// One tool step of the running turn: the raw PreToolUse hook payload, which the server reduces to a name and a target.
+api.post('/agent/activity', async (c) => {
+  const { agent, err } = auth(c);
+  if (err) return err;
+  if (!agent) return c.body(null, 204);
+  const step = stepFromHook((await c.req.text()).slice(0, 200000));
+  if (!step) return c.body(null, 204);
+  turnStep(agent.id, step);
+  // A tool call means the agent is in a turn, even when its thinking report was throttled away.
+  if (agent.state !== 'thinking' || now() - agent.state_at > 30000) {
+    run(`UPDATE agents SET state='thinking', state_at=?, approval=NULL WHERE id=?`, now(), agent.id);
+    emitProject(agent.project_id, { type: 'agents' });
+  }
+  emitActivity(agent);
   return c.body(null, 204);
 });
 

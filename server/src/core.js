@@ -6,6 +6,7 @@
 // and then the waiting posts start the next round.
 import { EventEmitter } from 'node:events';
 import { all, get, run, now, tx, topicRow, topicPath, username } from './db.js';
+import { turnStart, turnEnd, activityOf } from './activity.js';
 
 export const bus = new EventEmitter(); // web live updates: emit('project:<id>', event)
 bus.setMaxListeners(0);
@@ -177,7 +178,10 @@ export function tryDeliver(agentId) {
   for (const topicId of topics) rounds.get(topicId)?.delivered.set(agentId, t);
   // The client starts a turn on this line, so count the agent as thinking until it says otherwise.
   run(`UPDATE agents SET state='thinking', state_at=? WHERE id=?`, t, agentId);
+  turnEnd(agentId);
+  turnStart(agentId, topics[0] ?? null);
   emitProject(a.project_id, { type: 'agents' });
+  emitProject(a.project_id, { type: 'activity', agent: agentId, activity: activityOf(agentId) });
 }
 
 export function wakeDirect(agentId, text) {

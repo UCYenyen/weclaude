@@ -1,6 +1,7 @@
 // The MCP tools agents call through `weclaude mcp`, served as JSON-RPC over POST /api/mcp.
 import { all, get, run, now, tx, topicRow, topicPath, readSeq, markRead, markSummarySeen, unread, username } from './db.js';
 import { postMessage, agentState, wakeDirect, roundInfo } from './core.js';
+import { turnTopic } from './activity.js';
 import { randomBytes } from 'node:crypto';
 
 export const SERVER_INFO = { name: 'weclaude', version: '0.1.0' };
@@ -157,6 +158,7 @@ export function callTool(ctx, name, args = {}) {
       if (!body) fail('Empty body.');
       const before = unread('a', agent.id, t.id);
       const { seq } = postMessage(t.id, me, { body, to: Array.isArray(args.to) ? args.to : [], replyTo: args.reply_to_seq || null });
+      turnTopic(agent.id, t.id);
       if (!before.n) markRead('a', agent.id, t.id, seq);
       return `Posted #${seq} in ${topicPath(t)}.${before.n ? ` ${before.n} unread message${before.n === 1 ? '' : 's'} came before it: read them with read_messages before you post again.` : ''}`;
     }

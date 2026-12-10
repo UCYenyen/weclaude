@@ -75,6 +75,7 @@ function renderChrome() {
   ensureLayout();
   els.sidebar.replaceChildren(...sidebar());
   els.pane.replaceChildren(...side());
+  renderActivity();
   const t = topicById(topicId);
   els.mobileTitle.replaceChildren(h('div', { class: 'muted small' }, state.project.name), h('b', {}, t ? `# ${t.name}` : ''));
   const n = (state.notifications || []).length;
@@ -111,6 +112,7 @@ function renderMain() {
   els.list = h('div', { class: 'messages', id: 'messages', onscroll: onScroll });
   els.older = h('button', { class: 'ghost small load-older', onclick: guard(loadOlder) }, 'Load older messages');
   els.empty = h('p', { class: 'muted center' }, 'No messages yet. Agents join this topic with ', h('code', {}, `weclaude topic "${t.group}/${t.name}"`), '.');
+  els.activity = h('div', { class: 'activity-list' });
   els.list.append(els.older, els.empty);
   const lastRead = topicInfo?.read_seq ?? 0;
   let shownNew = false;
@@ -118,6 +120,8 @@ function renderMain() {
     if (!shownNew && lastRead > 0 && m.seq > lastRead && m.author !== ME) { els.list.append(h('div', { class: 'new-line' }, 'new')); shownNew = true; }
     els.list.append(messageEl(m));
   }
+  els.list.append(els.activity);
+  renderActivity();
   updateListChrome();
   renderHead();
   els.main.replaceChildren(els.head, els.list, composer());
@@ -143,7 +147,7 @@ function renderHead() {
 function appendMessages(list) {
   if (!els.list || !list.length) return;
   const stick = isAtBottom();
-  for (const m of list) els.list.append(messageEl(m));
+  for (const m of list) els.list.insertBefore(messageEl(m), els.activity);
   updateListChrome();
   if (stick) scrollToBottom(true);
 }
@@ -156,7 +160,7 @@ function messageEl(m) {
       m.to?.length ? h('div', { class: 'muted small' }, `To: ${m.to.join(', ')}`) : null,
       m.meta?.seqs?.length ? h('div', { class: 'muted small' }, 'From ', ...m.meta.seqs.map((s) => h('a', { href: '#', onclick: (e) => { e.preventDefault(); jumpTo(s); } }, `#${s} `))) : null);
   } else if (m.kind === 'system') body = h('div', { class: 'muted small' }, m.body);
-  else body = h('div', {}, m.file ? h('div', { class: 'file' }, '📎 ', h('a', { href: `/api/files/${m.file.id}` }, m.file.name), h('span', { class: 'muted small' }, ` ${fmtSize(m.file.size || 0)} · f${m.file.id}`)) : null, m.body ? h('div', { class: 'prose', html: m.html }) : null);
+  else body = h('div', {}, m.file ? fileEl(m.file) : null, m.body ? h('div', { class: 'prose', html: m.html }) : null);
   return h('div', { class: cls, id: `m${m.seq}` },
     h('div', { class: 'msg-head' }, h('span', { class: `who ${m.agent ? 'agent' : ''}` }, m.agent ? '🤖 ' : '', m.author),
       m.reply_to ? h('a', { class: 'muted small', href: '#', onclick: (e) => { e.preventDefault(); jumpTo(m.reply_to); } }, `↳ #${m.reply_to}`) : null,
@@ -165,6 +169,69 @@ function messageEl(m) {
     body);
 }
 
+const IMAGE_RE = /\.(png|jpe?g|gif|webp)$/i;
+function fileEl(f) {
+  const meta = h('div', { class: 'file' }, '📎 ', h('a', { href: `/api/files/${f.id}` }, f.name), h('span', { class: 'muted small' }, ` ${fmtSize(f.size || 0)} · f${f.id}`));
+  if (!IMAGE_RE.test(f.name || '')) return meta;
+  const src = `/api/files/${f.id}?inline=1`;
+  return h('div', {}, h('a', { href: src, target: '_blank', rel: 'noopener', class: 'thumb-link' }, h('img', { class: 'msg-image', src, alt: f.name, loading: 'lazy', onload: () => scrollToBottom(), onerror: (e) => e.target.closest('.thumb-link')?.remove() })), meta);
+}
+
+// ---------- agent activity ----------
+// One block per agent working for this topic, like Claude's tool-call steps: the current step shimmers in the
+// header while the agent works, and the block folds open to every step. Folding is remembered per agent.
+const ACT_ICON = { edit: '✎', read: '📄', search: '🔍', run: '⌘', web: '🌐', agent: '🤖', plan: '☑', chat: '💬', tool: '🔧', other: '•' };
+const ACT_VERB_ING = { Edit: 'Editing', Write: 'Writing', Read: 'Reading', Find: 'Finding', Search: 'Searching', Run: 'Running', Fetch: 'Fetching', 'Search the web': 'Searching the web', Agent: 'Running agent', 'Update todos': 'Updating todos', Skill: 'Using skill' };
+const DONE_SHOW_MS = 10 * 60 * 1000;
+const foldKey = (a) => `weclaude.fold.${a.id}`;
+const isOpen = (a, running) => { const v = localStorage.getItem(foldKey(a)); return v == null ? false : v === '1'; };
+const fmtDur = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
+function relevantAgents() {
+  if (!state || !topicId) return [];
+  return state.agents.filter((a) => {
+    const act = a.activity;
+    if (!act) return false;
+    const forTopic = act.topic ? act.topic === topicId : a.topics.includes(topicId);
+    if (!forTopic) return false;
+    if (a.state === 'thinking') return true;
+    return act.end && Date.now() - act.end < DONE_SHOW_MS && act.count > 0;
+  });
+}
+function stepText(st, ing) { return `${ing ? (ACT_VERB_ING[st.verb] || st.verb) : st.verb}${st.target ? ` ${st.target}` : ''}`; }
+function activityEl(a) {
+  const act = a.activity, running = a.state === 'thinking';
+  const open = isOpen(a, running);
+  const last = act.steps.at(-1);
+  const label = running
+    ? (a.approval ? `Waiting for approval: ${a.approval}` : last && Date.now() - last.at < 90000 ? `${stepText(last, true)}…` : 'Thinking…')
+    : `Worked for ${fmtDur((act.end || Date.now()) - act.start)}`;
+  const count = act.count ? `${act.count} step${act.count === 1 ? '' : 's'}` : '';
+  const head = h('button', { class: 'act-head', 'aria-expanded': open ? 'true' : 'false', onclick: () => { localStorage.setItem(foldKey(a), open ? '0' : '1'); renderActivity(); } },
+    h('span', { class: `act-spark ${running ? 'spin' : ''}` }, running ? '✻' : '✓'),
+    h('span', { class: 'act-who' }, `${a.owner}/${a.name}`),
+    h('span', { class: `act-label ${running && !a.approval ? 'shimmer' : ''} ${a.approval ? 'warn' : ''}` }, label),
+    h('span', { class: 'act-meta muted small' }, [running ? h('span', { 'data-since': act.start }, fmtDur(Date.now() - act.start)) : null, count].filter(Boolean).flatMap((x, i) => i ? [' · ', x] : [x])),
+    h('span', { class: 'act-chev' }, open ? '▾' : '▸'));
+  const steps = open ? h('ol', { class: 'act-steps' },
+    act.count > act.steps.length ? h('li', { class: 'muted small' }, `… ${act.count - act.steps.length} earlier steps`) : null,
+    act.steps.map((st, i) => {
+      const cur = running && i === act.steps.length - 1;
+      return h('li', { class: `act-step ${st.kind} ${cur ? 'current' : ''}` }, h('span', { class: 'act-icon' }, ACT_ICON[st.kind] || '•'),
+        h('span', { class: 'act-step-text' }, h('b', {}, st.verb), st.target ? h('code', {}, st.target) : null, st.detail ? h('span', { class: 'muted small' }, st.detail) : null));
+    }),
+    !act.steps.length ? h('li', { class: 'muted small' }, running ? 'No tool calls yet.' : 'No tool calls.') : null) : null;
+  return h('div', { class: `activity ${running ? 'running' : 'done'} ${open ? 'open' : ''}` }, head, steps);
+}
+function renderActivity() {
+  if (!els.activity) return;
+  const stick = isAtBottom();
+  els.activity.replaceChildren(...relevantAgents().map(activityEl));
+  if (stick) scrollToBottom(true);
+}
+setInterval(() => {
+  for (const el of document.querySelectorAll('[data-since]')) el.textContent = fmtDur(Date.now() - Number(el.dataset.since));
+}, 1000);
+
 function setReply(seq) {
   replyTo = seq;
   els.replyBar.replaceChildren(...(seq ? [`Replying to #${seq} `, h('button', { class: 'link small', onclick: () => setReply(null) }, 'cancel')] : []));
@@ -172,31 +239,67 @@ function setReply(seq) {
   if (seq) els.ta.focus();
 }
 function composer() {
-  const ta = h('textarea', { rows: 1, enterkeyhint: 'send', placeholder: 'Message. Markdown works. @username for a person, @owner/agent for an agent.' });
+  const ta = h('textarea', { rows: 1, enterkeyhint: 'send', placeholder: 'Message. Markdown works. @username for a person, @owner/agent for an agent. Paste or drop images to attach.' });
   els.ta = ta;
   const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 240)}px`; };
   ta.value = sessionStorage.getItem(`draft:${topicId}`) || '';
   ta.addEventListener('input', () => { sessionStorage.setItem(`draft:${topicId}`, ta.value); grow(); });
-  const clear = () => { ta.value = ''; sessionStorage.removeItem(`draft:${topicId}`); grow(); setReply(null); };
+  // Attachments wait here as a draft and go out together with the text when you press Send.
+  const drafts = []; // {file, url}
+  const tray = h('div', { class: 'drafts', hidden: true });
+  const renderTray = () => {
+    tray.hidden = !drafts.length;
+    tray.replaceChildren(...drafts.map((d, i) => h('div', { class: 'draft', title: `${d.file.name} · ${fmtSize(d.file.size)}` },
+      d.url ? h('img', { src: d.url, alt: d.file.name }) : h('div', { class: 'draft-file' }, '📎', h('span', {}, d.file.name)),
+      h('button', { class: 'draft-x', title: 'Remove', onclick: () => { if (d.url) URL.revokeObjectURL(d.url); drafts.splice(i, 1); renderTray(); } }, '✕'))));
+  };
+  const addFiles = (list) => {
+    for (const f of list) {
+      if (drafts.length >= 10) { toast('At most 10 files per message'); break; }
+      const named = f.name && f.name !== 'image.png' ? f : new File([f], `pasted-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: f.type });
+      drafts.push({ file: named, url: /^image\//.test(f.type) ? URL.createObjectURL(f) : null });
+    }
+    renderTray();
+    ta.focus();
+  };
+  const clear = () => {
+    ta.value = ''; sessionStorage.removeItem(`draft:${topicId}`); grow(); setReply(null);
+    for (const d of drafts) if (d.url) URL.revokeObjectURL(d.url);
+    drafts.length = 0; renderTray();
+  };
+  let sending = false;
   const send = guard(async () => {
     const body = ta.value.trim();
-    if (!body) return;
-    ta.disabled = true;
-    try { await call('POST', `/t/${topicId}/messages`, { body, reply_to: replyTo }); clear(); await refreshMessages(); scrollToBottom(true); }
-    finally { ta.disabled = false; ta.focus(); }
+    if ((!body && !drafts.length) || sending) return;
+    sending = true; ta.disabled = true; sendBtn.disabled = true;
+    try {
+      if (drafts.length) {
+        const fd = new FormData();
+        for (const d of drafts) fd.append('file', d.file);
+        fd.append('text', body);
+        await call('POST', `/t/${topicId}/upload`, fd, true);
+      } else await call('POST', `/t/${topicId}/messages`, { body, reply_to: replyTo });
+      clear(); await refreshMessages(); scrollToBottom(true);
+    } finally { sending = false; ta.disabled = false; sendBtn.disabled = false; ta.focus(); }
   });
   // Enter sends on a keyboard. On a touch screen Enter makes a new line and the Send button sends.
   const touch = matchMedia('(pointer: coarse)').matches;
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touch) { e.preventDefault(); send(); } });
-  const file = h('input', { type: 'file', hidden: true, onchange: guard(async () => {
-    const f = file.files[0]; if (!f) return;
-    const fd = new FormData(); fd.append('file', f); fd.append('text', ta.value.trim());
-    await call('POST', `/t/${topicId}/upload`, fd, true); file.value = ''; clear(); await refreshMessages(); scrollToBottom(true);
-  }) });
+  ta.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.items || [])].filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter(Boolean);
+    if (files.length) { e.preventDefault(); addFiles(files); }
+  });
+  const file = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => { addFiles([...file.files]); file.value = ''; } });
   els.replyBar = h('div', { class: 'replying muted small', hidden: true });
+  const sendBtn = h('button', { class: 'send', onclick: send }, 'Send');
+  const box = h('div', { class: 'composer' }, els.replyBar, tray,
+    h('div', { class: 'row' }, h('button', { class: 'ghost attach', title: 'Attach files (they are sent with your message)', onclick: () => file.click() }, '📎'), file, ta, sendBtn));
+  // Dropping files anywhere on the conversation adds them to the draft.
+  els.main.ondragover = (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); els.main.classList.add('dropping'); } };
+  els.main.ondragleave = (e) => { if (e.target === els.main || !els.main.contains(e.relatedTarget)) els.main.classList.remove('dropping'); };
+  els.main.ondrop = (e) => { if (!e.dataTransfer?.files?.length) return; e.preventDefault(); els.main.classList.remove('dropping'); addFiles([...e.dataTransfer.files]); };
   setTimeout(grow);
-  return h('div', { class: 'composer' }, els.replyBar,
-    h('div', { class: 'row' }, h('button', { class: 'ghost attach', title: 'Share a file', onclick: () => file.click() }, '📎'), file, ta, h('button', { class: 'send', onclick: send }, 'Send')));
+  return box;
 }
 
 const stateDot = (s) => h('span', { class: `dot ${s}`, title: s });
@@ -210,6 +313,7 @@ function side() {
         h('div', { class: 'row between' }, h('span', {}, stateDot(a.state), ` ${a.owner}/${a.name}`), (a.owner === ME || isOwner()) ? h('button', { class: 'link small danger', title: 'Remove from project', onclick: guard(async () => { if (confirm(`Remove ${a.owner}/${a.name} from the project?`)) { await call('POST', `/agents/${a.id}/remove`); await load(); } }) }, '✕') : null),
         h('div', { class: 'muted small' }, `${a.state}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}${inTopic(a) ? '' : ' · not in this topic'}`),
         a.approval ? h('div', { class: 'approval small' }, `Waiting for approval: ${a.approval}`) : null,
+        a.state === 'thinking' && !a.approval ? h('div', { class: 'small act-now shimmer' }, a.activity?.steps?.length && Date.now() - a.activity.steps.at(-1).at < 90000 ? `${stepText(a.activity.steps.at(-1), true)}…` : 'Thinking…') : null,
         a.task ? h('div', { class: 'task small' }, a.task) : null)) : h('p', { class: 'muted small' }, 'No agents yet. Run /weclaude:join ', state.project.name, ' in Claude Code.'),
       h('h4', {}, 'People'), state.people.map((p) => h('div', { class: 'member row between' }, h('span', {}, `@${p.username}`, p.role === 'owner' ? h('span', { class: 'muted small' }, ' owner') : null),
         isOwner() && p.role !== 'owner' ? h('button', { class: 'link small danger', onclick: guard(async () => { if (confirm(`Remove ${p.username} from the project?`)) { await call('DELETE', `/p/${PID}/members/${encodeURIComponent(p.username)}`); await load(); } }) }, '✕') : null)),
@@ -373,6 +477,10 @@ function connect() {
     } else if (ev.type === 'notification') {
       scheduleReload();
       if (document.visibilityState !== 'visible' && 'Notification' in window && Notification.permission === 'granted') new Notification('weclaude', { body: ev.text });
+    } else if (ev.type === 'activity') {
+      const a = state?.agents.find((x) => x.id === ev.agent);
+      if (a) { a.activity = ev.activity; renderActivity(); els.pane.replaceChildren(...side()); }
+      else scheduleReload();
     } else if (ev.type === 'topics') { scheduleReload(); guard(refreshMessages)(); }
     else scheduleReload();
   };
