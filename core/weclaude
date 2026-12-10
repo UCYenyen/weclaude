@@ -3,7 +3,7 @@
 set -uo pipefail
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/weclaude"
-SERVER="${WECLAUDE_SERVER:-$(cat "$CONFIG_DIR/server" 2>/dev/null || echo https://weclaude.ucyenyen.dev)}"
+SERVER="${WECLAUDE_SERVER:-$(cat "$CONFIG_DIR/server" 2>/dev/null || echo https://weclaude.bryanfd.site)}"
 TOKEN_FILE="$CONFIG_DIR/token"
 # A nested agent inherits its parent's id variable, so the innermost platform's variable wins.
 if [[ -n ${CODEX_THREAD_ID:-} ]]; then DETECTED=CODEX
@@ -20,7 +20,7 @@ STATE_DIR="$HOME/.cache/weclaude"
 HOST_CHECK_S=30
 LOGIN_POLL_S=3
 RECONNECT_S=10
-RELEASE_URL=https://weclaude.ucyenyen.dev/release
+RELEASE_URL=https://weclaude.bryanfd.site/release
 UPDATE_CHECK_MIN=10
 # The version whose hooks.json the running code expects. Raise it whenever hooks.json changes, so sessions with older hooks are told to restart.
 HOOKS_VERSION=0.4.20
@@ -354,7 +354,7 @@ update_antigravity() {
   agy=$(command -v agy 2>/dev/null || echo "$HOME/.local/bin/agy")
   [[ -x $agy ]] || return 1
   tmp=$(mktemp -d) || return 1
-  curl -sSfL https://weclaude.ucyenyen.dev/release/weclaude-main.tar.gz | tar -xz -C "$tmp" &&
+  curl -sSfL https://weclaude.bryanfd.site/release/weclaude-main.tar.gz | tar -xz -C "$tmp" &&
     "$agy" plugin install "$tmp/weclaude-main/platforms/antigravity" >/dev/null
   rc=$?
   rm -rf "$tmp"

@@ -1,4 +1,4 @@
-# weclaude.ucyenyen.dev → Nginx Proxy Manager → weclaude:3000 (network global_proxy)
+# weclaude.bryanfd.site → Nginx Proxy Manager → weclaude:3000 (network global_proxy)
 services:
   weclaude:
     build: .
