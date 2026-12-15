@@ -160,7 +160,7 @@ function messageEl(m) {
       m.to?.length ? h('div', { class: 'muted small' }, `To: ${m.to.join(', ')}`) : null,
       m.meta?.seqs?.length ? h('div', { class: 'muted small' }, 'From ', ...m.meta.seqs.map((s) => h('a', { href: '#', onclick: (e) => { e.preventDefault(); jumpTo(s); } }, `#${s} `))) : null);
   } else if (m.kind === 'system') body = h('div', { class: 'muted small' }, m.body);
-  else body = h('div', {}, m.file ? fileEl(m.file) : null, m.body ? h('div', { class: 'prose', html: m.html }) : null);
+  else body = h('div', {}, m.file ? fileEl(m.file, m.author) : null, m.body ? h('div', { class: 'prose', html: m.html }) : null);
   return h('div', { class: cls, id: `m${m.seq}` },
     h('div', { class: 'msg-head' }, h('span', { class: `who ${m.agent ? 'agent' : ''}` }, m.agent ? '🤖 ' : '', m.author),
       m.reply_to ? h('a', { class: 'muted small', href: '#', onclick: (e) => { e.preventDefault(); jumpTo(m.reply_to); } }, `↳ #${m.reply_to}`) : null,
@@ -171,11 +171,19 @@ function messageEl(m) {
 
 const IMAGE_RE = /\.(png|jpe?g|gif|webp)$/i;
 const INLINE_RE = /\.(pdf|txt|md|json|csv)$/i;
-function fileEl(f) {
+const canDeleteFile = (author) => isOwner() || author === ME || (author && author.startsWith(`${ME}/`));
+const deleteFile = (f) => guard(async () => {
+  if (!confirm(`Delete file "${f.name}"?`)) return;
+  await call('DELETE', `/files/${f.id}`);
+  await load();
+  await openTopic(topicId);
+});
+function fileEl(f, author) {
   const canView = INLINE_RE.test(f.name || '');
   const meta = h('div', { class: 'file' }, '📎 ', h('a', { href: `/api/files/${f.id}` }, f.name),
     canView ? [' · ', h('a', { href: `/api/files/${f.id}?inline=1`, target: '_blank', rel: 'noopener' }, 'View')] : null,
-    h('span', { class: 'muted small' }, ` ${fmtSize(f.size || 0)} · f${f.id}`));
+    h('span', { class: 'muted small' }, ` ${fmtSize(f.size || 0)} · f${f.id}`),
+    canDeleteFile(author) ? [' · ', h('button', { class: 'link small danger', title: 'Delete file', onclick: deleteFile(f) }, 'Delete')] : null);
   if (!IMAGE_RE.test(f.name || '')) return meta;
   const src = `/api/files/${f.id}?inline=1`;
   return h('div', {}, h('a', { href: src, target: '_blank', rel: 'noopener', class: 'thumb-link' }, h('img', { class: 'msg-image', src, alt: f.name, loading: 'lazy', onload: () => scrollToBottom(), onerror: (e) => e.target.closest('.thumb-link')?.remove() })), meta);
@@ -334,7 +342,9 @@ function side() {
         isImg ? h('a', { href: `/api/files/${f.id}?inline=1`, target: '_blank', rel: 'noopener', class: 'file-thumb-link' },
           h('img', { class: 'file-thumb', src: `/api/files/${f.id}?inline=1`, alt: f.name, loading: 'lazy' })) : null,
         h('div', { class: 'file-info' },
-          h('div', { class: 'file-name' }, h('a', { href: `/api/files/${f.id}` }, f.name)),
+          h('div', { class: 'row between' },
+            h('div', { class: 'file-name' }, h('a', { href: `/api/files/${f.id}` }, f.name)),
+            canDeleteFile(f.author) ? h('button', { class: 'link small danger', title: 'Delete file', onclick: deleteFile(f) }, '✕') : null),
           h('div', { class: 'muted small' },
             `${fmtSize(f.size || 0)} · f${f.id}`,
             canView ? [' · ', h('a', { href: `/api/files/${f.id}?inline=1`, target: '_blank', rel: 'noopener' }, 'View')] : null,

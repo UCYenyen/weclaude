@@ -2,8 +2,9 @@
 import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
+import { rmSync } from 'node:fs';
 import { Marked } from 'marked';
-import { all, get, run, now, sha256, randomToken, hashPassword, checkPassword, topicRow, isMember, readSeq, markRead, unread, markSummarySeen } from './db.js';
+import { all, get, run, now, sha256, randomToken, hashPassword, checkPassword, topicRow, isMember, readSeq, markRead, unread, markSummarySeen, DATA_DIR } from './db.js';
 import { postMessage, bus, emitProject, agentState, forgetAgent } from './core.js';
 import { MSG_SELECT } from './mcp.js';
 import { approveDevice, saveUpload } from './agent-api.js';
@@ -307,6 +308,19 @@ japi.post('/t/:tid/upload', async (c) => {
   for (const [i, file] of files.entries()) last = await saveUpload(x.t, file, { userId: u.id, agentId: null }, i === files.length - 1 ? text : '');
   markRead('u', u.id, x.t.id, last.seq);
   return c.json({ id: last.id, seq: last.seq, files: files.length });
+});
+
+japi.delete('/files/:id', (c) => {
+  const f = get('SELECT * FROM files WHERE id=?', Number(c.req.param('id')));
+  const p = f && projectFor(c, f.project_id);
+  if (!p) return bad(c, 'No such file', 404);
+  if (p.role !== 'owner' && f.user_id !== c.get('user').id) return bad(c, 'Only the uploader or the project owner can delete a file', 403);
+  rmSync(`${DATA_DIR}/files/${f.id}`, { force: true });
+  run("DELETE FROM messages WHERE file_id=? AND (body IS NULL OR body='')", f.id);
+  run('UPDATE messages SET file_id=NULL WHERE file_id=?', f.id);
+  run('DELETE FROM files WHERE id=?', f.id);
+  emitProject(p.id, { type: 'topics' });
+  return c.json({ ok: true });
 });
 
 japi.delete('/t/:tid', (c) => {
