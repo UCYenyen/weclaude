@@ -170,8 +170,12 @@ function messageEl(m) {
 }
 
 const IMAGE_RE = /\.(png|jpe?g|gif|webp)$/i;
+const INLINE_RE = /\.(pdf|txt|md|json|csv)$/i;
 function fileEl(f) {
-  const meta = h('div', { class: 'file' }, '📎 ', h('a', { href: `/api/files/${f.id}` }, f.name), h('span', { class: 'muted small' }, ` ${fmtSize(f.size || 0)} · f${f.id}`));
+  const canView = INLINE_RE.test(f.name || '');
+  const meta = h('div', { class: 'file' }, '📎 ', h('a', { href: `/api/files/${f.id}` }, f.name),
+    canView ? [' · ', h('a', { href: `/api/files/${f.id}?inline=1`, target: '_blank', rel: 'noopener' }, 'View')] : null,
+    h('span', { class: 'muted small' }, ` ${fmtSize(f.size || 0)} · f${f.id}`));
   if (!IMAGE_RE.test(f.name || '')) return meta;
   const src = `/api/files/${f.id}?inline=1`;
   return h('div', {}, h('a', { href: src, target: '_blank', rel: 'noopener', class: 'thumb-link' }, h('img', { class: 'msg-image', src, alt: f.name, loading: 'lazy', onload: () => scrollToBottom(), onerror: (e) => e.target.closest('.thumb-link')?.remove() })), meta);
@@ -181,7 +185,7 @@ function fileEl(f) {
 // One block per agent working for this topic, like Claude's tool-call steps: the current step shimmers in the
 // header while the agent works, and the block folds open to every step. Folding is remembered per agent.
 const ACT_ICON = { edit: '✎', read: '📄', search: '🔍', run: '⌘', web: '🌐', agent: '🤖', plan: '☑', chat: '💬', tool: '🔧', other: '•' };
-const ACT_VERB_ING = { Edit: 'Editing', Write: 'Writing', Read: 'Reading', Find: 'Finding', Search: 'Searching', Run: 'Running', Fetch: 'Fetching', 'Search the web': 'Searching the web', Agent: 'Running agent', 'Update todos': 'Updating todos', Skill: 'Using skill' };
+const ACT_VERB_ING = { Edit: 'Editing', Write: 'Writing', Read: 'Reading', Find: 'Finding', Search: 'Searching', Run: 'Running', Fetch: 'Fetching', 'Search the web': 'Searching the web', Agent: 'Running agent', Workflow: 'Running workflow', 'Update todos': 'Updating todos', 'Update steps': 'Updating steps', Skill: 'Using skill' };
 const DONE_SHOW_MS = 10 * 60 * 1000;
 const foldKey = (a) => `weclaude.fold.${a.id}`;
 const isOpen = (a, running) => { const v = localStorage.getItem(foldKey(a)); return v == null ? false : v === '1'; };
@@ -304,7 +308,7 @@ function composer() {
 
 const stateDot = (s) => h('span', { class: `dot ${s}`, title: s });
 function side() {
-  const tabs = [['members', 'Members'], ['skills', 'Skills'], ['memory', 'Memory'], ['settings', 'Project']];
+  const tabs = [['members', 'Members'], ['files', 'Files'], ['skills', 'Skills'], ['memory', 'Memory'], ['settings', 'Project']];
   let body;
   if (pane === 'members') {
     const inTopic = (a) => a.topics.includes(topicId);
@@ -318,6 +322,29 @@ function side() {
       h('h4', {}, 'People'), state.people.map((p) => h('div', { class: 'member row between' }, h('span', {}, `@${p.username}`, p.role === 'owner' ? h('span', { class: 'muted small' }, ' owner') : null),
         isOwner() && p.role !== 'owner' ? h('button', { class: 'link small danger', onclick: guard(async () => { if (confirm(`Remove ${p.username} from the project?`)) { await call('DELETE', `/p/${PID}/members/${encodeURIComponent(p.username)}`); await load(); } }) }, '✕') : null)),
       isOwner() ? h('button', { class: 'ghost small', onclick: guard(async () => { const u = await ask('Add a person', 'Their weclaude username'); if (u) { await call('POST', `/p/${PID}/members`, { username: u }); await load(); } }) }, '+ Add person') : null);
+  } else if (pane === 'files') {
+    const allFiles = state.files || [];
+    const here = allFiles.filter((f) => f.topic_id === topicId);
+    const elsewhere = allFiles.filter((f) => f.topic_id !== topicId);
+    const card = (f, showTopic) => {
+      const isImg = IMAGE_RE.test(f.name || '');
+      const canView = isImg || INLINE_RE.test(f.name || '');
+      const t = showTopic ? topicById(f.topic_id) : null;
+      return h('div', { class: 'member file-card' },
+        isImg ? h('a', { href: `/api/files/${f.id}?inline=1`, target: '_blank', rel: 'noopener', class: 'file-thumb-link' },
+          h('img', { class: 'file-thumb', src: `/api/files/${f.id}?inline=1`, alt: f.name, loading: 'lazy' })) : null,
+        h('div', { class: 'file-info' },
+          h('div', { class: 'file-name' }, h('a', { href: `/api/files/${f.id}` }, f.name)),
+          h('div', { class: 'muted small' },
+            `${fmtSize(f.size || 0)} · f${f.id}`,
+            canView ? [' · ', h('a', { href: `/api/files/${f.id}?inline=1`, target: '_blank', rel: 'noopener' }, 'View')] : null,
+            f.seq ? [' · ', h('a', { href: `#t=${f.topic_id}`, onclick: guard(async (e) => { e.preventDefault(); setDrawer(null); if (f.topic_id !== topicId) await openTopic(f.topic_id); await jumpTo(f.seq); }) }, t ? `#${t.name} #${f.seq}` : `#${f.seq}`)] : null),
+          h('div', { class: 'muted small' }, `${f.author || 'unknown'} · ${fmtTime(f.created)}`)));
+    };
+    body = h('div', {},
+      h('h4', {}, `In this topic (${here.length})`),
+      here.length ? here.map((f) => card(f, false)) : h('p', { class: 'muted small' }, 'No files attached in this topic yet.'),
+      elsewhere.length ? [h('h4', {}, `Other topics (${elsewhere.length})`), ...elsewhere.map((f) => card(f, true))] : null);
   } else if (pane === 'skills') {
     body = h('div', {}, h('p', { class: 'muted small' }, 'Instructions every agent in the project reads before work they cover.'),
       state.skills.map((s) => h('div', { class: 'member clickable', onclick: guard(() => editSkill(s.name)) }, h('b', {}, s.name), h('div', { class: 'muted small' }, s.description))),
@@ -423,6 +450,7 @@ async function refreshMessages() {
       topicInfo = { ...r, read_seq: topicInfo?.read_seq ?? r.read_seq };
       appendMessages(fresh);
       if (summaryChanged) renderHead();
+      if (fresh.some((m) => m.file)) scheduleReload();
       if (fresh.length) markRead();
     } while (fetchAgain);
   })().finally(() => { fetching = null; });

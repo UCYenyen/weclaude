@@ -27,7 +27,7 @@ app.get('/api/files/:id', (c) => {
   if (!f || !get('SELECT 1 FROM project_members WHERE project_id=? AND user_id=?', f.project_id, user.id)) return c.text('No such file\n', 404);
   const path = `${DATA_DIR}/files/${f.id}`;
   if (!existsSync(path)) return c.text('File missing on server\n', 410);
-  const inline = /^(image\/(png|jpe?g|gif|webp)|text\/plain|application\/pdf)$/.test(f.mime) && c.req.query('inline') === '1';
+  const inline = /^(image\/(png|jpe?g|gif|webp)|text\/(plain|markdown|csv)|application\/(pdf|json))$/.test(f.mime) && c.req.query('inline') === '1';
   return new Response(Readable.toWeb(createReadStream(path)), {
     headers: {
       'Content-Type': inline ? f.mime : 'application/octet-stream',

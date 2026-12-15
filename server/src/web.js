@@ -227,6 +227,12 @@ japi.get('/p/:pid/state', (c) => {
     agents,
     skills: all('SELECT name, description FROM skills WHERE project_id=? ORDER BY name', p.id),
     memory: all('SELECT name, description, corrects, created FROM memory WHERE project_id=? ORDER BY created DESC', p.id),
+    files: all(`SELECT f.id, f.topic_id, f.name, f.size, f.mime, f.created, u.username AS author, ou.username AS owner, a.name AS agent_name, m.seq
+      FROM files f LEFT JOIN users u ON u.id=f.user_id LEFT JOIN agents a ON a.id=f.agent_id LEFT JOIN users ou ON ou.id=a.user_id LEFT JOIN messages m ON m.file_id=f.id
+      WHERE f.project_id=? ORDER BY f.created DESC LIMIT 200`, p.id).map((f) => ({
+      id: f.id, topic_id: f.topic_id, seq: f.seq, name: f.name, size: f.size, mime: f.mime, created: f.created,
+      author: f.agent_name ? `${f.owner}/${f.agent_name}` : f.author,
+    })),
     notifications: all('SELECT * FROM notifications WHERE user_id=? AND seen=0 AND (project_id=? OR project_id IS NULL) ORDER BY id DESC LIMIT 50', u.id, p.id),
   });
 });

@@ -6,6 +6,14 @@
     "PreInvocation": [
       { "type": "command", "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude state thinking" }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude hook PreToolUse" }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "*",

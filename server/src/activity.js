@@ -20,29 +20,41 @@ export function stepFromHook(raw) {
   let j = null;
   try { j = JSON.parse(raw); } catch { /* truncated by the client: fall back to the fields regexes can find */ }
   const field = (k) => { const m = String(raw).match(new RegExp(`"${k}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`)); return m ? m[1].replace(/\\n/g, ' ').replace(/\\(.)/g, '$1') : ''; };
-  const tool = j?.tool_name ?? field('tool_name');
-  const inp = j?.tool_input ?? { file_path: field('file_path'), command: field('command'), description: field('description'), pattern: field('pattern'), url: field('url'), query: field('query'), path: field('path'), notebook_path: field('notebook_path'), skill: field('skill') };
+  const tool = j?.tool_name ?? j?.toolCall?.name ?? (field('tool_name') || field('name'));
+  const inp = j?.tool_input ?? j?.toolCall?.args ?? {
+    file_path: field('file_path'), Path: field('Path'), command: field('command'), CommandLine: field('CommandLine'),
+    description: field('description'), toolSummary: field('toolSummary'), pattern: field('pattern'), Pattern: field('Pattern'),
+    url: field('url'), query: field('query'), Query: field('Query'), path: field('path'), notebook_path: field('notebook_path'),
+    skill: field('skill'), ServerName: field('ServerName'), ToolName: field('ToolName'), Role: field('Role'), Description: field('Description'),
+  };
   const cwd = j?.cwd ?? field('cwd');
   if (!tool) return null;
-  const file = relPath(inp.file_path || inp.notebook_path || inp.path, cwd);
+  const file = relPath(inp.file_path || inp.notebook_path || inp.path || inp.Path, cwd);
   switch (tool) {
     case 'Edit': return { kind: 'edit', verb: 'Edit', target: file, detail: j ? `+${lines(inp.new_string)} −${lines(inp.old_string)}` : '' };
+    case 'edit_file': return { kind: 'edit', verb: 'Edit', target: file, detail: j ? `+${lines(inp.Replacement)} −${lines(inp.Target)}` : '' };
     case 'MultiEdit': return { kind: 'edit', verb: 'Edit', target: file, detail: Array.isArray(inp.edits) ? `${inp.edits.length} edits` : '' };
     case 'Write': return { kind: 'edit', verb: 'Write', target: file, detail: j ? `${lines(inp.content)} lines` : '' };
+    case 'write_file': return { kind: 'edit', verb: 'Write', target: file, detail: j ? `${lines(inp.Content)} lines` : '' };
     case 'NotebookEdit': return { kind: 'edit', verb: 'Edit', target: file, detail: 'notebook' };
-    case 'Read': return { kind: 'read', verb: 'Read', target: file };
-    case 'Glob': return { kind: 'search', verb: 'Find', target: clip(inp.pattern, 100), detail: inp.path ? relPath(inp.path, cwd) : '' };
-    case 'Grep': return { kind: 'search', verb: 'Search', target: clip(inp.pattern, 100), detail: inp.path ? relPath(inp.path, cwd) : '' };
+    case 'Read': case 'read_file': return { kind: 'read', verb: 'Read', target: file };
+    case 'Glob': case 'find_by_name': return { kind: 'search', verb: 'Find', target: clip(inp.pattern || inp.Pattern, 100), detail: (inp.path || inp.SearchDirectory) ? relPath(inp.path || inp.SearchDirectory, cwd) : '' };
+    case 'Grep': case 'grep_search': return { kind: 'search', verb: 'Search', target: clip(inp.pattern || inp.Query || inp.query, 100), detail: (inp.path || inp.SearchPath) ? relPath(inp.path || inp.SearchPath, cwd) : '' };
     case 'Bash': return { kind: 'run', verb: 'Run', target: clip(inp.description || inp.command, 140), detail: inp.description ? clip(inp.command, 200) : '' };
+    case 'run_command': return { kind: 'run', verb: 'Run', target: clip(inp.toolSummary || inp.CommandLine, 140), detail: inp.toolSummary ? clip(inp.CommandLine, 200) : '' };
     case 'WebFetch': return { kind: 'web', verb: 'Fetch', target: clip(inp.url, 140) };
-    case 'WebSearch': return { kind: 'web', verb: 'Search the web', target: clip(inp.query, 140) };
+    case 'WebSearch': case 'search_web': return { kind: 'web', verb: 'Search the web', target: clip(inp.query, 140) };
     case 'Task': case 'Agent': return { kind: 'agent', verb: 'Agent', target: clip(inp.description || inp.subagent_type, 120) };
+    case 'invoke_subagent': return { kind: 'agent', verb: 'Agent', target: clip(inp.Role || inp.TypeName, 120) };
+    case 'run_workflow': return { kind: 'agent', verb: 'Workflow', target: clip(inp.Description, 120) };
     case 'TodoWrite': return { kind: 'plan', verb: 'Update todos', target: Array.isArray(inp.todos) ? `${inp.todos.filter((t) => t.status === 'completed').length}/${inp.todos.length} done` : '' };
+    case 'update_steps': return { kind: 'plan', verb: 'Update steps', target: Array.isArray(inp.steps) ? `${inp.steps.filter((t) => t.status === 'done').length}/${inp.steps.length} done` : '' };
     case 'Skill': return { kind: 'other', verb: 'Skill', target: clip(inp.skill || inp.command, 80) };
+    case 'call_mcp_tool': return { kind: String(inp.ServerName || '').includes('weclaude') ? 'chat' : 'tool', verb: String(inp.ToolName || 'mcp').replace(/_/g, ' '), target: String(inp.ServerName || '') };
     default: {
       const m = tool.match(/^mcp__(.+?)__(.+)$/);
       if (m) return { kind: m[1].includes('weclaude') ? 'chat' : 'tool', verb: m[2].replace(/_/g, ' '), target: m[1].replace(/^plugin_|^claude_ai_/g, '') };
-      return { kind: 'other', verb: tool, target: file || clip(inp.description || inp.command || inp.query || '', 100) };
+      return { kind: 'other', verb: tool, target: file || clip(inp.description || inp.toolSummary || inp.command || inp.CommandLine || inp.query || '', 100) };
     }
   }
 }
