@@ -1,0 +1,52 @@
+name: Deploy weclaude
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-weclaude
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to VPS via SSH
+        id: deploy
+        continue-on-error: true
+        uses: appleboy/ssh-action@master
+        with: &deploy_with
+          timeout: 60s
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT }}
+          command_timeout: 15m
+          script: |
+            set -euo pipefail
+
+            APP_DIR="${{ vars.WECLAUDE_DIR }}"
+            if [ -z "$APP_DIR" ]; then
+              APP_DIR=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}' weclaude 2>/dev/null || true)
+            fi
+            if [ -z "$APP_DIR" ]; then
+              for d in /var/www/websites/bryan/weclaude /var/www/weclaude /opt/weclaude; do
+                if [ -d "$d/.git" ]; then APP_DIR="$d"; break; fi
+              done
+            fi
+            if [ -z "$APP_DIR" ] || [ ! -d "$APP_DIR" ]; then
+              echo "Could not locate weclaude directory on VPS. Set repository variable WECLAUDE_DIR." >&2
+              exit 1
+            fi
+
+            echo "Deploying in $APP_DIR"
+            cd "$APP_DIR"
+            git pull --ff-only origin main
+            docker compose up -d --build
+            docker image prune -f
+
+      - name: Retry deploy to VPS via SSH
+        if: steps.deploy.outcome == 'failure'
+        uses: appleboy/ssh-action@master
+        with: *deploy_with
