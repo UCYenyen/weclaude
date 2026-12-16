@@ -5,14 +5,16 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data ? e.data.text() : '' }; }
-  e.waitUntil(self.registration.showNotification(d.title || 'weclaude', {
+  // Tell open weclaude pages the push arrived, so Settings can say where a missing notification went.
+  const tell = self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((ws) => ws.forEach((w) => w.postMessage({ type: 'push-received', tag: d.tag || '' })));
+  e.waitUntil(tell.then(() => self.registration.showNotification(d.title || 'weclaude', {
     body: d.body || '',
     icon: '/static/icon-192.png',
     tag: d.tag || undefined,
     renotify: !!d.tag,
     timestamp: Date.now(),
     data: { url: d.url || '/' },
-  }));
+  })));
 });
 
 // Tapping a notification focuses an open weclaude window and takes it to the topic, or opens a new one.

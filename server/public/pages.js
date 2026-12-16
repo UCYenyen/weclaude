@@ -80,11 +80,30 @@ async function setupPush(box) {
     } catch (e) { await refresh(); show('err', 'Could not change notifications', e.message); }
     toggle.disabled = false;
   });
+  // The test checks each hop: the server sends, the push service accepts, this browser receives it. If it
+  // arrives but nothing shows, the operating system is hiding the browser's notifications.
+  const mac = /Mac/.test(navigator.platform), win = /Win/.test(navigator.platform);
+  const browser = /Edg\//.test(navigator.userAgent) ? 'Microsoft Edge' : /Firefox\//.test(navigator.userAgent) ? 'Firefox' : /Chrome\//.test(navigator.userAgent) ? 'Google Chrome' : 'your browser';
+  const osHelp = mac ? `On your Mac, open System Settings › Notifications › ${browser}, turn on Allow notifications and pick Banners or Alerts. Also check that Focus (Do Not Disturb) is off.`
+    : win ? `On Windows, open Settings › System › Notifications, turn notifications on for ${browser}, and check that Do not disturb is off.`
+    : `Check that your phone or computer lets ${browser} show notifications, and that Do Not Disturb is off.`;
   test.addEventListener('click', async () => {
     test.disabled = true;
-    try { const r = await post('/push/test'); show('on', r.sent ? 'Test sent. It should appear in a moment.' : 'No device took the test. Turn notifications off and on again.'); }
-    catch (e) { show('err', 'Could not send a test', e.message); }
-    setTimeout(() => { test.disabled = false; refresh(); }, 4000);
+    show('on', 'Sending a test…');
+    let arrived = false;
+    const onMsg = (ev) => { if (ev.data?.type === 'push-received' && ev.data.tag === 'test') arrived = true; };
+    navigator.serviceWorker.addEventListener('message', onMsg);
+    try {
+      const r = await post('/push/test');
+      if (!r.sent) show('err', 'The push service refused the test.', 'Turn notifications off and on again on this device.');
+      else {
+        for (let i = 0; i < 30 && !arrived; i++) await new Promise((res) => setTimeout(res, 300));
+        if (arrived) show('on', 'This browser received the test.', `If no notification appeared, your system is hiding it. ${osHelp}`);
+        else show('err', 'The test was sent but has not reached this browser yet.', 'Keep this page open a few seconds more. If it never comes, turn notifications off and on again.');
+      }
+    } catch (e) { show('err', 'Could not send a test', e.message); }
+    navigator.serviceWorker.removeEventListener('message', onMsg);
+    test.disabled = false;
   });
   refresh();
 }
