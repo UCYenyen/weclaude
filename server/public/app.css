@@ -713,3 +713,15 @@ button.station:hover,button.station:focus-visible{background:#11111b80!important
 button.av-btn:hover,button.av-btn:focus,button.av-btn:active,button.name-btn:hover,button.name-btn:focus,button.name-btn:active,button.reply-ref:hover,button.inbox-main:hover,button.pc-link:hover{background:none!important;filter:none}
 button.pc-link:hover{background:var(--surface)!important}
 .av-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+/* ===== office floor plan (office.js) ===== */
+.office-wrap{width:100%}
+.office-map{position:relative;width:100%;border-radius:14px;overflow:hidden;border:1px solid #313244;background:#0e1018;line-height:0}
+.office-map canvas{display:block;width:100%;height:auto;image-rendering:pixelated;image-rendering:crisp-edges}
+.office-layer{position:absolute;inset:0;line-height:normal}
+.office-room-tag{position:absolute;background:#11111bd9;color:#cdd6f4;font-size:clamp(10px,1.1vw,13px);font-weight:700;padding:2px 8px;border-radius:6px;pointer-events:none;white-space:nowrap}
+.office-agent{position:absolute;background:none!important;border:0;padding:0;margin:0;cursor:pointer;border-radius:4px;min-height:0}
+.office-agent:hover,.office-agent:focus-visible{outline:2px solid #b4befe;outline-offset:2px;background:none!important}
+.office-name{position:absolute;bottom:100%;left:50%;transform:translate(-50%,-3px);white-space:nowrap;background:#11111be6;color:#cdd6f4;font-size:clamp(9px,.95vw,12px);font-weight:700;padding:1px 6px;border-radius:5px;pointer-events:none}
+.oa-wait .office-name{transform:translate(-50%,-150%)}
+.oa-sleep .office-name{bottom:auto;top:100%;transform:translate(-50%,3px)}
+.office-agent .zzz{left:75%;top:-10%}

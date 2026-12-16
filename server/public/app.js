@@ -1,5 +1,6 @@
 // weclaude chat page: topics on the left, messages in the middle, members, skills and memory on the right.
 import { ICON_PATHS } from './icons.js';
+import { mountOffice } from './office.js';
 const PID = document.body.dataset.project;
 const ME = document.body.dataset.me;
 const root = document.getElementById('root');
@@ -952,242 +953,19 @@ async function releasesView() {
   });
 }
 
-// ---------- the office: agents as pixel people, one room per state ----------
-// Working at desks, waiting (for approval, or a task that says it waits) in the waiting room, idle on the
-// lounge sofa (awake: a mention reaches it at once), offline asleep in the bedroom. Drawn as SVG pixels.
-// 16x16 people and furniture in the Kenney Tiny Town manner: a plum outline, base/shadow/highlight tones,
-// light from the top left. Maps are generated (24x24 per station); letters are palette roles.
-const STATION_MAPS = {
-"work": [
-"........oooooooo........",
-".......ohhjjjjhHo.......",
-"......ohhjjhhjjhHo......",
-"......ohhhhhhhhhHo......",
-"......ohhsssssshHo......",
-"......ohssssssssHo......",
-".....oosssessessSoo.....",
-".....oosssessessSoo.....",
-".....onosssssssSono.....",
-".....onoooooooooono.....",
-".....oocoGGLLGGoCoo.....",
-".....oscoggggggocSo.....",
-"oooooooooooooooooooooooo",
-"ovvvvvvvvvvvvvvvvvvvvvWo",
-"oWWWWWWWWWWWWWWWWWWWWWWo",
-"oooooooooooooooooooooooo",
-".oWo.................oWo",
-".oWo.................oWo",
-".oWo.................oWo",
-".ooo.................ooo",
-"........................",
-"........................",
-"........................",
-"........................"
-],
-"work_a": [
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-".....ooo........ooo.....",
-".....oso........oso.....",
-".....ooo........ooo.....",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................"
-],
-"work_b": [
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"......ooo......ooo......",
-"......oso......oso......",
-"......ooo......ooo......",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................"
-],
-"wait": [
-".................ooooooo",
-".................oxxxxxo",
-".................oxxxxxo",
-".....oooooooo....oxxxxxo",
-"....ohhjjjjhHo...oxxxxxo",
-"..oohhjjhhjjhHoo.ooxoooo",
-"..oohhhhhhhhhHoo..oo....",
-"..oohhsssssshHoo........",
-"..oohssssssssHoo........",
-"..oosssessessSoo........",
-"..oosssessessSoo........",
-"..onosssssssSono........",
-"..onoccckkccCono........",
-"..ooccckcckccCoo........",
-"..oscccckkccccSo........",
-"..ossoccccccosSo........",
-"...opppppppppPo.........",
-".oooooooooooooooo.......",
-".oNNNNNNNNNNNNNNo.......",
-".oooooooooooooooo.......",
-"..ono.........ono.......",
-"..ono.........ono.......",
-"..ono.........ono.......",
-"..ooo.........ooo......."
-],
-"wait_dots": [
-"........................",
-"........................",
-"...................d.d..",
-"...................d.d..",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"........................"
-],
-"idle": [
-"........................",
-"........................",
-"........oooooooo........",
-".......ohhjjjjhHo.......",
-"......ohhjjhhjjhHo......",
-"ooooooohhhhhhhhhHooooooo",
-"ouuuuuohhsssssshHouuoMoo",
-"oqqqqqohssssssssHoqqoMoo",
-"oqqqqqosssessessSoqqoooo",
-"ooooqqosssessessSoqqoooo",
-"ouQoqqqosssssssSoqqqouQo",
-"oqQoqqqoccckkccCoqqqoqQo",
-"oqQoqqoccckcckccCoqqoqQo",
-"oqQoQoscccckkccccSoQoqQo",
-"oqQooooooooooooooooooqQo",
-"oqQouuuuuuuuuuuuuuuuoqQo",
-"oqQoqqqqqqqqqqqqqqqqoqQo",
-"oqQoqqqqqqqqqqqqqqqqoqQo",
-"oQQoQQQQQQQQQQQQQQQQoQQo",
-"oooooooooooooooooooooooo",
-".oo..................oo.",
-".oo..................oo.",
-"........................",
-"........................"
-],
-"sleep": [
-"........................",
-"........................",
-"........................",
-"........................",
-"........................",
-"ooo.....................",
-"oWo.....................",
-"oWo.....................",
-"oWo..oooo...............",
-"oWo.ohhjjo..............",
-"oWooohhssooooooooooooooo",
-"oWooohsSzokkkkkkkkkkCoWo",
-"oWootossooccccccccccCoWo",
-"oWooTTTTTocCccCccCccCoWo",
-"oWooooooooccccccccccCoWo",
-"oWoffffffoCCCCCCCCCCCoWo",
-"oWoffffffoooooooooooooWo",
-"oWofffffffffffffffffFoWo",
-"oWoFFFFFFFFFFFFFFFFFFoWo",
-"oWooooooooooooooooooooWo",
-"ooo..................ooo",
-"........................",
-"........................",
-"........................"
-]
-};
-const HAIRS = [['#8a5a3c', '#6b4430', '#b07a50'], ['#3a3341', '#272230', '#5a5065'], ['#e0b04a', '#b8862e', '#f3d27a'], ['#c0502e', '#923a22', '#e0784a'], ['#9aa0b4', '#767c92', '#c4c9d6'], ['#7a4fa0', '#5b3a7a', '#9f74c4']];
-const SKINS = [['#f6c9a4', '#e0a57e'], ['#e8b38a', '#cc9068'], ['#c98e62', '#a87048'], ['#8d5a3b', '#6e4329'], ['#6a4229', '#4f2f1c']];
-const mixHex = (a, b, t) => '#' + [1, 3, 5].map((i) => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0')).join('');
-const FURNITURE = { o: '#3f2832', e: '#2a2140', z: '#3f2832', d: '#3f2832', p: '#5b6078', P: '#41455a', b: '#3f2832',
-  w: '#c08552', W: '#8f5c38', v: '#d9a066', g: '#9aa0b4', G: '#c4c9d6', L: '#89dceb', n: '#7f849c', N: '#a6adc8',
-  q: '#8f5bd6', Q: '#6c3fb0', u: '#b48ef0', m: '#f5e0dc', M: '#cdb8b2', t: '#f5f5f5', T: '#cdd0dc', f: '#e6e9ef', F: '#bcc0cc', x: '#f5f5f5' };
-function personPal(a) {
-  const h = hashOf(`${a.owner}/${a.name}`), base = AV[h % AV.length];
-  const [hb, hs, hh] = HAIRS[(h >>> 3) % HAIRS.length], [sb, ss] = SKINS[(h >>> 6) % SKINS.length];
-  return { ...FURNITURE, h: hb, H: hs, j: hh, s: sb, S: ss, c: base, C: mixHex(base, '#1e1e2e', 0.3), k: mixHex(base, '#ffffff', 0.35) };
-}
-function pixels(map, pal, cls = '') {
-  const out = [];
-  map.forEach((row, y) => { let x = 0; while (x < row.length) { const ch = row[x]; if (ch === '.' || !pal[ch]) { x++; continue; } let w = 1; while (row[x + w] === ch) w++; out.push(`<rect x="${x}" y="${y}" width="${w}" height="1" fill="${pal[ch]}"/>`); x += w; } });
-  return cls ? `<g class="${cls}">${out.join('')}</g>` : out.join('');
-}
-function stationSvg(kind, a) {
-  const pal = personPal(a), M = STATION_MAPS;
-  const g = kind === 'work' ? pixels(M.work, pal) + pixels(M.work_a, pal, 'type-a') + pixels(M.work_b, pal, 'type-b')
-    : kind === 'wait' ? pixels(M.wait, pal) + pixels(M.wait_dots, pal, 'bubble-dots')
-      : kind === 'idle' ? `<g class="breathe">${pixels(M.idle, pal)}</g>` : pixels(M.sleep, pal);
-  return `<svg viewBox="0 0 24 24" width="120" height="120" shape-rendering="crispEdges" aria-hidden="true">${g}</svg>`;
-}
-const ROOMS = [
-  ['work', 'Workroom', 'Working on something now', 'room-work'],
-  ['wait', 'Waiting room', 'Waiting for an approval or for someone', 'room-wait'],
-  ['idle', 'Lounge', 'Idle: a mention reaches them at once', 'room-idle'],
-  ['sleep', 'Bedroom', 'Offline until their session starts again', 'room-sleep'],
-];
+// ---------- the office: a top-down pixel floor plan (office.js) ----------
+// Workroom (typing at desks), Waiting area (approval, or a task that says it waits), Lounge (idle, awake: a
+// mention reaches them at once) and Bedroom (offline, asleep). Clicking an agent opens its card.
 const roomOf = (a) => a.approval || (a.state !== 'offline' && /\b(wait|waiting|awaiting|menunggu|blocked)\b/i.test(a.task || '')) ? 'wait' : a.state === 'thinking' ? 'work' : a.state === 'idle' ? 'idle' : 'sleep';
 function officeView() {
-  const by = { work: [], wait: [], idle: [], sleep: [] };
-  for (const a of state.agents) by[roomOf(a)].push(a);
-  const station = (kind, a) => {
-    const act = a.activity, last = act?.steps?.at(-1);
-    const line = kind === 'work' ? (last && Date.now() - last.at < 90000 ? `${stepText(last, true)}…` : 'Thinking…')
-      : kind === 'wait' ? (a.approval ? `Needs approval: ${a.approval}` : a.task) : kind === 'idle' ? (a.task || 'Free') : 'Asleep';
-    return h('button', { class: `station st-${kind}`, type: 'button', title: `${a.owner}/${a.name}`, onclick: (e) => showProfile(e.currentTarget, { name: `${a.owner}/${a.name}`, agent: true }) },
-      h('span', { class: 'sprite', html: stationSvg(kind, a) }),
-      kind === 'sleep' ? h('span', { class: 'zzz', 'aria-hidden': 'true' }, h('i', {}, 'z'), h('i', {}, 'z'), h('i', {}, 'Z')) : null,
-      h('span', { class: 'st-name' }, a.name, a.outdated ? h('span', { class: 'st-flag', title: `Old plugin ${a.version || ''}` }, icon('update')) : null),
-      h('span', { class: 'st-owner' }, a.owner),
-      h('span', { class: 'st-line' }, line, kind === 'work' && act ? [' · ', h('span', { 'data-since': act.start }, fmtDur(Date.now() - act.start))] : null));
-  };
-  return h('section', { class: 'office', 'aria-label': 'Office: agents by state' }, ROOMS.map(([k, name, sub, cls]) => h('div', { class: `room ${cls}` },
-    h('div', { class: 'room-head' }, h('b', {}, name), h('span', { class: 'room-count' }, String(by[k].length)), h('span', { class: 'room-sub' }, sub)),
-    h('div', { class: 'room-floor' }, by[k].length ? by[k].map((a) => station(k, a)) : h('span', { class: 'room-empty' }, k === 'work' ? 'Nobody is working right now' : k === 'wait' ? 'Nobody is waiting' : k === 'idle' ? 'Nobody is idle' : 'Nobody is asleep')))));
+  const host = h('section', { class: 'office-wrap' });
+  const list = state.agents.map((a) => {
+    const room = roomOf(a), last = a.activity?.steps?.at(-1);
+    const line = room === 'work' ? (last && Date.now() - last.at < 90000 ? `${stepText(last, true)}…` : 'Thinking…') : room === 'wait' ? (a.approval ? `Needs approval: ${a.approval}` : a.task) : room === 'idle' ? (a.task || 'Free') : 'Offline';
+    return { key: `${a.owner}/${a.name}`, name: a.name, owner: a.owner, color: AV[hashOf(`${a.owner}/${a.name}`) % AV.length], room, line };
+  });
+  mountOffice(host, list, (el, a) => showProfile(el, { name: a.key, agent: true })).catch((e) => host.replaceChildren(h('p', { class: 'muted small' }, e.message)));
+  return host;
 }
 
 // ---------- compare two images (a design next to the build) ----------
