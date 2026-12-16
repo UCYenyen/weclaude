@@ -639,3 +639,6 @@ a.chip{text-decoration:none}
 .gh-box{margin-top:.4em}.gh-copy{display:flex;align-items:center;gap:.4em;margin:.3em 0;min-width:0}
 .gh-copy code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px}
 .gh-box select{width:100%}
+/* views use the full width of the main column */
+.view-body{max-width:none}
+.rel-notes .prose{max-width:90ch}
