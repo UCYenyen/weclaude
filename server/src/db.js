@@ -29,11 +29,12 @@ CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY, project_id INTEGER REF
 CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, project_id INTEGER, topic_id INTEGER, seqs TEXT, ranked TEXT, idx INTEGER DEFAULT 0, assigned_at INTEGER, objected INTEGER DEFAULT 0, done INTEGER DEFAULT 0, created INTEGER);
 CREATE TABLE IF NOT EXISTS skills(id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE, name TEXT, description TEXT, body TEXT, updated INTEGER, UNIQUE(project_id, name));
 CREATE TABLE IF NOT EXISTS skill_files(skill_id INTEGER REFERENCES skills(id) ON DELETE CASCADE, path TEXT, content TEXT, PRIMARY KEY(skill_id, path));
+CREATE TABLE IF NOT EXISTS push_subs(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, endpoint TEXT UNIQUE NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, ua TEXT, created INTEGER, last_ok INTEGER);
 CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, project_id INTEGER, topic_id INTEGER, seq INTEGER, text TEXT, created INTEGER, seen INTEGER DEFAULT 0);
 `);
 
 // Columns added after the first release: added in place on existing databases.
-for (const [table, col, type] of [['users', 'email', "TEXT DEFAULT ''"], ['users', 'whatsapp', "TEXT DEFAULT ''"]]) {
+for (const [table, col, type] of [['users', 'email', "TEXT DEFAULT ''"], ['users', 'whatsapp', "TEXT DEFAULT ''"], ['users', 'push_prefs', "TEXT DEFAULT '{}'"]]) {
   if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
 }
 

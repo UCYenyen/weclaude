@@ -31,3 +31,66 @@ for (const b of document.querySelectorAll('[data-copy]')) {
     setTimeout(() => { label.textContent = 'Copy'; b.classList.remove('done'); }, 1800);
   });
 }
+
+// Settings › Notifications: turn web push on or off for this device. The browser asks for permission only
+// when the person presses Turn on, never on page load.
+const pushBox = document.querySelector('.pg-push');
+if (pushBox) setupPush(pushBox);
+async function setupPush(box) {
+  const text = box.querySelector('.pg-push-text'), help = box.querySelector('.pg-push-help');
+  const toggle = box.querySelector('[data-push=toggle]'), test = box.querySelector('[data-push=test]');
+  const show = (state, msg, hint = '') => { box.dataset.state = state; text.textContent = msg; help.hidden = !hint; help.textContent = hint; };
+  const post = async (url, body = {}) => {
+    const r = await fetch(`/web/api${url}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `The server refused (${r.status}).`);
+    return r.json();
+  };
+  const key = (b64) => { const p = '='.repeat((4 - (b64.length % 4)) % 4); const raw = atob((b64 + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(raw, (ch) => ch.charCodeAt(0)); };
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    show('off', 'Not available here', ios && !installed
+      ? 'On iPhone and iPad, tap Share, then Add to Home Screen. Open weclaude from the Home Screen and turn notifications on there.'
+      : 'This browser cannot receive web notifications. Try a current Chrome, Edge, Firefox or Safari.');
+    return;
+  }
+  let reg;
+  try { reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' }); await navigator.serviceWorker.ready; }
+  catch (e) { show('err', 'Could not set up notifications', e.message); return; }
+  async function refresh() {
+    const sub = await reg.pushManager.getSubscription();
+    toggle.hidden = false;
+    if (Notification.permission === 'denied') {
+      show('blocked', 'Blocked for this site', 'Notifications are blocked in this browser. Allow them for this site in the browser’s site settings, then reload the page.');
+      toggle.hidden = true; test.hidden = true; localStorage.removeItem('weclaude.push'); return;
+    }
+    if (sub) { show('on', 'On for this device'); toggle.textContent = 'Turn off'; toggle.className = 'pg-quiet'; test.hidden = false; localStorage.setItem('weclaude.push', '1'); }
+    else { show('off', 'Off for this device'); toggle.textContent = 'Turn on'; toggle.className = 'pg-primary'; test.hidden = true; localStorage.removeItem('weclaude.push'); }
+  }
+  toggle.addEventListener('click', async () => {
+    toggle.disabled = true;
+    try {
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) { await post('/push/unsubscribe', { endpoint: sub.endpoint }); await sub.unsubscribe(); }
+      else if ((await Notification.requestPermission()) === 'granted') {
+        const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key(box.dataset.vapid) });
+        await post('/push/subscribe', { subscription: s.toJSON() });
+      }
+      await refresh();
+    } catch (e) { await refresh(); show('err', 'Could not change notifications', e.message); }
+    toggle.disabled = false;
+  });
+  test.addEventListener('click', async () => {
+    test.disabled = true;
+    try { const r = await post('/push/test'); show('on', r.sent ? 'Test sent. It should appear in a moment.' : 'No device took the test. Turn notifications off and on again.'); }
+    catch (e) { show('err', 'Could not send a test', e.message); }
+    setTimeout(() => { test.disabled = false; refresh(); }, 4000);
+  });
+  refresh();
+}
+
+// Connect an agent: remember which app this person uses (Claude Code or Antigravity).
+for (const r of document.querySelectorAll('input[name="agent-app"]')) {
+  if (localStorage.getItem('weclaude.agentApp') === r.value) r.checked = true;
+  r.addEventListener('change', () => localStorage.setItem('weclaude.agentApp', r.value));
+}

@@ -1,0 +1,41 @@
+// weclaude service worker: shows web push notifications and opens the right topic when one is tapped.
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'weclaude', {
+    body: d.body || '',
+    icon: '/static/icon-192.png',
+    tag: d.tag || undefined,
+    renotify: !!d.tag,
+    timestamp: Date.now(),
+    data: { url: d.url || '/' },
+  }));
+});
+
+// Tapping a notification focuses an open weclaude window and takes it to the topic, or opens a new one.
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = new URL(e.notification.data?.url || '/', self.location.origin).href;
+  e.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const path = new URL(url).pathname;
+    const win = wins.find((w) => new URL(w.url).pathname === path) || wins.find((w) => new URL(w.url).origin === self.location.origin);
+    if (win) {
+      await win.focus();
+      if (win.url !== url && 'navigate' in win) await win.navigate(url);
+      return;
+    }
+    await self.clients.openWindow(url);
+  })());
+});
+
+// The browser can replace a subscription (key rotation, expiry). Re-register the new one; the cookie signs it.
+self.addEventListener('pushsubscriptionchange', (e) => {
+  e.waitUntil((async () => {
+    const sub = e.newSubscription || (e.oldSubscription && await self.registration.pushManager.subscribe(e.oldSubscription.options));
+    if (sub) await fetch('/web/api/push/subscribe', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subscription: sub.toJSON() }) });
+  })());
+});

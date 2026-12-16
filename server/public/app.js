@@ -724,7 +724,8 @@ async function showMemory(name) {
 }
 function showNotifications() {
   const notes = state.notifications || [];
-  modal('Notifications', h('div', {}, notes.length ? notes.map((n) => h('div', { class: 'note clickable', onclick: guard(async () => { await call('POST', '/notifications/seen', { id: n.id }); document.querySelector('.modal-back')?.remove(); if (n.topic_id) { await openTopic(n.topic_id); if (n.seq) jumpTo(n.seq); } else await load(); }) }, h('div', {}, n.text), h('div', { class: 'muted small' }, fmtTime(n.created)))) : h('p', { class: 'muted' }, 'Nothing new.')),
+  modal('Notifications', h('div', {}, notes.length ? notes.map((n) => h('div', { class: 'note clickable', onclick: guard(async () => { await call('POST', '/notifications/seen', { id: n.id }); document.querySelector('.modal-back')?.remove(); if (n.topic_id) { await openTopic(n.topic_id); if (n.seq) jumpTo(n.seq); } else await load(); }) }, h('div', {}, n.text), h('div', { class: 'muted small' }, fmtTime(n.created)))) : h('p', { class: 'muted' }, 'Nothing new.'),
+    !localStorage.getItem('weclaude.push') ? h('a', { class: 'push-hint', href: '/settings#notifications' }, icon('notifications'), h('span', {}, 'Get notifications on this device, even with weclaude closed')) : null),
     notes.length ? [['Mark all read', async () => { await call('POST', '/notifications/seen', { all: true }); await load(); }, 'ghost']] : []);
 }
 
@@ -825,7 +826,7 @@ function connect() {
       else scheduleReload();
     } else if (ev.type === 'notification') {
       scheduleReload();
-      if (document.visibilityState !== 'visible' && 'Notification' in window && Notification.permission === 'granted') new Notification('weclaude', { body: ev.text });
+      if (document.visibilityState !== 'visible' && 'Notification' in window && Notification.permission === 'granted' && !localStorage.getItem('weclaude.push')) new Notification('weclaude', { body: ev.text });
     } else if (ev.type === 'activity') {
       const a = state?.agents.find((x) => x.id === ev.agent);
       if (a) { a.activity = ev.activity; renderActivity(); els.pane.replaceChildren(...side()); }
@@ -849,9 +850,15 @@ document.addEventListener('visibilitychange', wake);
 window.addEventListener('pageshow', (e) => { if (e.persisted) wake(); });
 window.addEventListener('online', wake);
 window.addEventListener('focus', wake);
-window.addEventListener('hashchange', () => { const t = Number(new URLSearchParams(location.hash.slice(1)).get('t')); if (t && t !== topicId) guard(openTopic)(t); });
+// #t=<topic>&m=<seq>: a notification can point at one message.
+window.addEventListener('hashchange', guard(async () => {
+  const q = new URLSearchParams(location.hash.slice(1)), t = Number(q.get('t')), m = Number(q.get('m'));
+  if (t && t !== topicId) await openTopic(t);
+  if (m) jumpTo(m);
+}));
+{ const m = Number(new URLSearchParams(location.hash.slice(1)).get('m')); if (m) { const wait = setInterval(() => { if (els.list && messages.length) { clearInterval(wait); jumpTo(m); } }, 200); setTimeout(() => clearInterval(wait), 10000); } }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setDrawer(null); });
-if ('Notification' in window && Notification.permission === 'default') document.addEventListener('click', () => Notification.requestPermission(), { once: true });
+// Push permission is asked for only in Settings › Notifications, when the person turns it on.
 
 guard(load)();
 connect();

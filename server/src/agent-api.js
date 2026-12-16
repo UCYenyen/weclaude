@@ -4,7 +4,7 @@ import { stream } from 'hono/streaming';
 import { writeFile } from 'node:fs/promises';
 import { all, get, run, now, tx, sha256, randomToken, topicPath, username, DATA_DIR } from './db.js';
 import { handleRpc, resolveTopic, projectTopics, statusText, ToolError } from './mcp.js';
-import { postMessage, addWatcher, turnEnded, forgetAgent, emitProject, addNotification, agentState } from './core.js';
+import { postMessage, addWatcher, turnEnded, forgetAgent, emitProject, addNotification, pushTo, agentState } from './core.js';
 import { stepFromHook, turnStart, turnStep, turnEnd, activityOf, forgetActivity } from './activity.js';
 
 const emitActivity = (agent) => emitProject(agent.project_id, { type: 'activity', agent: agent.id, activity: activityOf(agent.id) });
@@ -171,8 +171,19 @@ api.post('/agent/state', async (c) => {
   const state = body.state === 'thinking' ? 'thinking' : 'idle';
   const approval = body.approval ? String(body.approval).slice(0, 500) : null;
   run('UPDATE agents SET state=?, state_at=?, approval=? WHERE id=?', state, now(), approval, agent.id);
-  if (state === 'thinking' ? turnStart(agent.id) : turnEnd(agent.id)) emitActivity(agent);
-  if (approval) addNotification(user.id, agent.project_id, null, null, `${user.username}/${agent.name} waits for your approval: ${approval}`);
+  const changed = state === 'thinking' ? turnStart(agent.id) : turnEnd(agent.id);
+  if (changed) emitActivity(agent);
+  if (approval) addNotification(user.id, agent.project_id, null, null, `${user.username}/${agent.name} waits for your approval: ${approval}`, { kind: 'approval', title: `${agent.name} needs your approval`, body: approval.slice(0, 180), tag: `a${agent.id}` });
+  // A turn that did real work (20 s or more, with tool steps) tells the agent's owner it finished: push only.
+  if (changed && state === 'idle') {
+    const act = activityOf(agent.id);
+    const secs = act?.end && act.start ? Math.round((act.end - act.start) / 1000) : 0;
+    if (secs >= 20 && act.count > 0) {
+      const t = act.topic ? get('SELECT name FROM topics WHERE id=?', act.topic) : null;
+      const dur = secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`;
+      pushTo(user.id, agent.project_id, act.topic, null, { kind: 'done', title: `${agent.name} finished${t ? ` in #${t.name}` : ''}`, body: `Worked ${dur}, ${act.count} step${act.count === 1 ? '' : 's'}.${agent.task ? ` ${agent.task}` : ''}`, tag: `done-${agent.id}` });
+    }
+  }
   emitProject(agent.project_id, { type: 'agents' });
   if (state === 'idle') turnEnded(agent.id);
   return c.body(null, 204);

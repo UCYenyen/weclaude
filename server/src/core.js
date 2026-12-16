@@ -7,6 +7,7 @@
 import { EventEmitter } from 'node:events';
 import { all, get, run, now, tx, topicRow, topicPath, username } from './db.js';
 import { turnStart, turnEnd, activityOf } from './activity.js';
+import { sendPush, plain } from './push.js';
 
 export const bus = new EventEmitter(); // web live updates: emit('project:<id>', event)
 bus.setMaxListeners(0);
@@ -76,7 +77,9 @@ export function postMessage(topicId, author, { body = '', to = [], replyTo = nul
   for (const u of notify) {
     if (u === author.userId && !author.agentId) continue;
     const text = kind === 'decision' ? `Decision in ${topicPath(t)}: ${body}` : kind === 'request' ? `Request in ${topicPath(t)} from ${authorName}: ${body}` : `${authorName} mentioned you in ${topicPath(t)}: ${body}`;
-    addNotification(u, t.project_id, topicId, msg.seq, text);
+    const pkind = kind === 'decision' || kind === 'request' ? kind : 'mention';
+    const title = kind === 'decision' ? `Decision in #${t.name}` : kind === 'request' ? `${authorName} needs something in #${t.name}` : `${authorName} mentioned you in #${t.name}`;
+    addNotification(u, t.project_id, topicId, msg.seq, text, { kind: pkind, title, body: plain(body), tag: `t${topicId}` });
   }
   emitProject(t.project_id, { type: 'message', topic: topicId, seq: msg.seq });
   if (wake) {
@@ -89,9 +92,16 @@ export function postMessage(topicId, author, { body = '', to = [], replyTo = nul
   return msg;
 }
 
-export function addNotification(userId, projectId, topicId, seq, text) {
+// push: {kind, title, body, tag} also sends a web push to the person's devices, as their settings allow.
+export function addNotification(userId, projectId, topicId, seq, text, push = null) {
   const id = run('INSERT INTO notifications(user_id, project_id, topic_id, seq, text, created) VALUES(?,?,?,?,?,?)', userId, projectId, topicId, seq, String(text).slice(0, 500), now()).lastInsertRowid;
   emitUser(userId, { type: 'notification', id: Number(id), text, project: projectId, topic: topicId, seq });
+  if (push) pushTo(userId, projectId, topicId, seq, push);
+}
+export function pushTo(userId, projectId, topicId, seq, { kind, title, body, tag }) {
+  const pname = get('SELECT name FROM projects WHERE id=?', projectId)?.name;
+  const url = pname ? `/p/${encodeURIComponent(pname)}${topicId ? `#t=${topicId}${seq ? `&m=${seq}` : ''}` : ''}` : '/';
+  sendPush(userId, kind, { title, body, url, tag: tag || `p${projectId}` }).catch((e) => console.error('push', e.message));
 }
 
 // ---------- rounds ----------

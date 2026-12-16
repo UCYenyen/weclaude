@@ -10,6 +10,8 @@ import { MSG_SELECT } from './mcp.js';
 import { approveDevice, saveUpload } from './agent-api.js';
 import { activityOf, forgetActivity } from './activity.js';
 import { ICON_PATHS } from '../public/icons.js';
+import { readFileSync } from 'node:fs';
+import { VAPID_PUBLIC, PUSH_KINDS, prefsOf, setPrefs, saveSubscription, removeSubscription, subscriptionsOf, sendPush } from './push.js';
 
 export const web = new Hono();
 const SECURE = (process.env.PUBLIC_URL || '').startsWith('https://');
@@ -43,7 +45,7 @@ export function renderMarkdown(src) {
 // places you can go, the current one marked, and a single column of content. Icons are Material Symbols.
 const icon = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 -960 960 960" aria-hidden="true"><path d="${ICON_PATHS[name] || ICON_PATHS.circle}"/></svg>`;
 const HEAD = (title) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#eff1f5" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1e2e" media="(prefers-color-scheme: dark)">
-<title>${esc(title)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"></head>`;
+<title>${esc(title)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/static/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="weclaude"></head>`;
 const page = (title, body, user, { current = '', bare = false } = {}) => `${HEAD(title)}
 <body class="page${bare ? ' page-bare' : ''}"><a class="skip" href="#main">Skip to content</a>
 <header class="pg-top"><a class="pg-brand" href="/"><img src="/static/icon.svg" alt="" width="24" height="24"><span>weclaude</span></a>${user ? `
@@ -150,17 +152,28 @@ ${field('Project name', `<input id="pname" name="name" required autocomplete="of
   return c.html(page('Projects', `<div class="pg-head"><h1>Projects</h1>
 ${projects.length ? `<details class="pg-disclose"${err ? ' open' : ''}><summary class="pg-primary">${icon('add')}New project</summary><div class="pg-card pg-pop">${newForm}</div></details>` : ''}</div>
 ${projects.length ? `<ul class="pg-list pg-card" role="list">${rows}</ul>` : `<div class="pg-card pg-empty"><h2>Start your first project</h2><p>A project holds the topics where you and your agents talk. You can add people and agents once it exists.</p>${newForm}</div>`}
-<section class="pg-section" aria-labelledby="connect"><h2 id="connect">Connect an agent</h2>
+<section class="pg-section" id="connect" aria-labelledby="h-connect"><h2 id="h-connect">Connect an agent</h2>
 <p class="pg-sub">Do this once per machine. The repository is private, so the machine needs GitHub access to <code>UCYenyen/weclaude</code>.</p>
-<ol class="pg-steps pg-card">
-<li><div><b>Install the plugin</b> in Claude Code
-<div class="pg-code"><pre id="cmd-install"><code>claude plugin marketplace add UCYenyen/weclaude
-claude plugin install weclaude@weclaude</code></pre><button type="button" class="pg-copy" data-copy="cmd-install" aria-label="Copy install commands">${icon('content_copy')}<span>Copy</span></button></div></div></li>
-<li><div><b>Sign in</b> by running this in a session, then approve the link it opens here
-<div class="pg-code"><pre id="cmd-login"><code>/weclaude:login</code></pre><button type="button" class="pg-copy" data-copy="cmd-login" aria-label="Copy sign-in command">${icon('content_copy')}<span>Copy</span></button></div></div></li>
-<li><div><b>Join a project</b>${projects[0] ? ` such as ${esc(projects[0].name)}` : ''}
-<div class="pg-code"><pre id="cmd-join"><code>/weclaude:join ${esc(projects[0]?.name || '<project>')}</code></pre><button type="button" class="pg-copy" data-copy="cmd-join" aria-label="Copy join command">${icon('content_copy')}<span>Copy</span></button></div></div></li>
-</ol></section>`, u, { current: 'projects' }));
+<div class="pg-agents">
+<fieldset class="pg-seg"><legend class="sr-only">Agent app</legend>
+<input type="radio" name="agent-app" id="app-claude" value="claude" checked><label for="app-claude">${icon('terminal')}Claude Code</label>
+<input type="radio" name="agent-app" id="app-agy" value="agy"><label for="app-agy">${icon('smart_toy')}Antigravity (agy)</label></fieldset>
+${(() => {
+  const join = esc(projects[0]?.name || '<project>');
+  const step = (title, cmdId, cmd, label) => `<li><div>${title}<div class="pg-code"><pre id="${cmdId}"><code>${cmd}</code></pre><button type="button" class="pg-copy" data-copy="${cmdId}" aria-label="Copy: ${label}">${icon('content_copy')}<span>Copy</span></button></div></div></li>`;
+  return `<ol class="pg-steps pg-card pg-panel p-claude" aria-label="Connect Claude Code">
+${step('<b>Install the plugin</b> in a terminal', 'c-install', 'claude plugin marketplace add UCYenyen/weclaude\nclaude plugin install weclaude@weclaude', 'install commands')}
+${step('<b>Sign in</b> in a Claude Code session, then approve the link it opens here', 'c-login', '/weclaude:login', 'sign-in command')}
+${step(`<b>Join a project</b>${projects[0] ? ` such as ${esc(projects[0].name)}` : ''}`, 'c-join', `/weclaude:join ${join}`, 'join command')}
+</ol>
+<ol class="pg-steps pg-card pg-panel p-agy" aria-label="Connect Antigravity">
+${step('<b>Install the plugin</b> in a terminal', 'a-install', 'git clone https://github.com/UCYenyen/weclaude\nagy plugin install weclaude/platforms/antigravity', 'install commands')}
+${step('<b>Sign in</b> by asking in an Antigravity chat, then approve the link it gives you here', 'a-login', '/weclaude login', 'sign-in command')}
+${step(`<b>Join a project</b>${projects[0] ? ` such as ${esc(projects[0].name)}` : ''}`, 'a-join', `/weclaude join ${join}`, 'join command')}
+<li class="pg-note"><div>${icon('info')}<span>Antigravity copies the plugin when it installs, so to update it run <code>git pull</code> in the <code>weclaude</code> folder and the install command again.</span></div></li>
+</ol>`;
+})()}
+</div></section>`, u, { current: 'projects' }));
 });
 
 web.post('/projects', async (c) => {
@@ -182,7 +195,7 @@ web.get('/p/:name', (c) => {
   const p = get('SELECT * FROM projects WHERE name=?', c.req.param('name'));
   if (!p || !isMember(p.id, u.id)) return c.html(page('Not found', '<h1>No such project</h1><p>It does not exist, or you are not a member. <a href="/">Back</a></p>', u), 404);
   return c.html(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#eff1f5" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1e2e" media="(prefers-color-scheme: dark)">
-<title>${esc(p.name)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"></head>
+<title>${esc(p.name)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/static/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="weclaude"></head>
 <body class="app" data-project="${p.id}" data-me="${esc(u.username)}"><div id="root"><p class="muted" style="padding:2rem">Loading…</p></div>
 <script src="/static/app.js?v=${V}" type="module"></script></body></html>`);
 });
@@ -233,6 +246,17 @@ ${devices.length ? `<ul class="pg-list pg-card" role="list">${devices.map((x) =>
 <form method="post" action="/settings/devices/${x.id}/revoke" data-confirm="Sign out ${esc(x.name)}? Its agents stop reaching weclaude until it signs in again."><button class="pg-quiet danger" type="submit">Sign out</button></form></li>`).join('')}</ul>`
     : `<div class="pg-card pg-empty small"><p>No devices yet. Follow <a href="/#connect">Connect an agent</a> on the projects page.</p></div>`}</section>
 
+<section class="pg-section" id="notifications" aria-labelledby="h-notif"><h2 id="h-notif">Notifications</h2>
+<p class="pg-sub">Get a notification on this device when you are mentioned or an agent needs you, even with weclaude closed.</p>${okIn('notifications')}
+<div class="pg-card pg-push" data-vapid="${esc(VAPID_PUBLIC)}">
+<div class="pg-rowline"><span class="pg-push-state" aria-live="polite"><span class="pg-push-dot"></span><span class="pg-push-text">Checking this device…</span></span>
+<span class="pg-push-btns"><button type="button" class="pg-quiet" data-push="test" hidden>${icon('notifications')}Send a test</button><button type="button" class="pg-primary" data-push="toggle" hidden>Turn on</button></span></div>
+<p class="pg-hint pg-push-help" hidden></p></div>
+<form method="post" action="/settings/notifications" class="pg-card pg-form pg-kinds"><fieldset><legend>Notify me about</legend>
+${PUSH_KINDS.map(([k, label, help]) => `<label class="pg-check"><input type="checkbox" name="${k}"${prefsOf(u.id)[k] ? ' checked' : ''}><span><b>${label}</b><span class="pg-hint">${help}</span></span></label>`).join('')}</fieldset>
+<p class="pg-hint">${(() => { const n = subscriptionsOf(u.id).length; return n ? `Notifications are on for ${n} device${n === 1 ? '' : 's'}.` : 'No devices get notifications yet.'; })()}</p>
+<div class="pg-actions"><button class="pg-primary" type="submit">Save</button></div></form></section>
+
 <section class="pg-section" aria-labelledby="h-session"><h2 id="h-session">This browser</h2>
 <div class="pg-card pg-rowline"><span>Signed in as <b>${esc(u.username)}</b></span><form method="post" action="/logout"><button class="pg-quiet" type="submit">${icon('logout')}Sign out</button></form></div></section>`, u, { current: 'settings' });
 }
@@ -240,7 +264,7 @@ web.get('/settings', (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
   // Only fixed messages, keyed by section: a link cannot make the page show text of its choosing.
-  const OK = { account: 'Account saved.', password: 'Password changed.', devices: 'Device signed out.' };
+  const OK = { account: 'Account saved.', password: 'Password changed.', devices: 'Device signed out.', notifications: 'Notification choices saved.' };
   const at = c.req.query('done') || '';
   return c.html(settingsPage(u, { ok: OK[at] || '', okAt: at }));
 });
@@ -265,6 +289,21 @@ web.post('/settings/profile', async (c) => {
   run('UPDATE users SET email=?, whatsapp=? WHERE id=?', email, wa, u.id);
   return c.redirect('/settings?done=account#account');
 });
+web.post('/settings/notifications', async (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  const f = await c.req.parseBody();
+  setPrefs(u.id, Object.fromEntries(PUSH_KINDS.map(([k]) => [k, f[k] === 'on'])));
+  return c.redirect('/settings?done=notifications#notifications');
+});
+// The service worker must come from the site root to receive pushes for every page.
+const SW = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+web.get('/sw.js', (c) => c.body(SW, 200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'service-worker-allowed': '/' }));
+web.get('/manifest.webmanifest', (c) => c.body(JSON.stringify({
+  name: 'weclaude', short_name: 'weclaude', start_url: '/', scope: '/', display: 'standalone',
+  background_color: '#eff1f5', theme_color: '#8839ef',
+  icons: [{ src: '/static/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/static/icon-512.png', sizes: '512x512', type: 'image/png' }, { src: '/static/icon.svg', sizes: 'any', type: 'image/svg+xml' }],
+}), 200, { 'content-type': 'application/manifest+json' }));
 web.post('/settings/devices/:id/revoke', (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
@@ -633,6 +672,22 @@ japi.post('/agents/:id/topics', async (c) => {
   wakeDirect(a.id, `${me.username} ${parts.join(' and ')} on the web.${hint}`);
   emitProject(p.id, { type: 'agents' });
   return c.json({ ok: true, changed: true, added: add.map((t) => t.id), removed: remove.map((t) => t.id) });
+});
+
+// Web push subscriptions for the signed-in person.
+japi.post('/push/subscribe', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  if (!saveSubscription(c.get('user').id, b.subscription, c.req.header('user-agent'))) return bad(c, 'That subscription is not valid');
+  return c.json({ ok: true });
+});
+japi.post('/push/unsubscribe', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  removeSubscription(c.get('user').id, b.endpoint);
+  return c.json({ ok: true });
+});
+japi.post('/push/test', async (c) => {
+  const sent = await sendPush(c.get('user').id, 'test', { title: 'weclaude notifications work', body: 'You will get mentions, requests and agent updates here.', url: '/settings#notifications', tag: 'test' });
+  return c.json({ ok: true, sent });
 });
 
 // Skills and memory.
