@@ -86,13 +86,13 @@ function drawChar(x, sheet, row, frame, dx, dy, flip = false) {
 // ---------- the map ----------
 const ROOMS = {
   work: { label: 'Workroom', x: 0, y: 0, w: 256, h: 256 },
-  idle: { label: 'Lounge', x: 272, y: 0, w: 208, h: 160 },
-  wait: { label: 'Waiting area', x: 272, y: 176, w: 208, h: 80 },
+  idle: { label: 'Lounge', x: 272, y: 0, w: 208, h: 144 },
+  wait: { label: 'Waiting room', x: 272, y: 160, w: 208, h: 96 },
   sleep: { label: 'Bedroom', x: 0, y: 272, w: 480, h: 144 },
 };
 const DESKS = [[24, 76], [104, 76], [184, 76], [24, 164], [104, 164], [184, 164]];
 const SOFA_SEATS = [{ x: 332, y: 64, row: 2, flip: false }, { x: 412, y: 64, row: 2, flip: true }, { x: 362, y: 30, row: 0 }, { x: 380, y: 30, row: 0 }, { x: 362, y: 102, row: 1 }, { x: 380, y: 102, row: 1 }];
-const BENCHES = [292, 324, 356, 388, 420, 452];
+const BENCHES = [284, 304, 324, 392, 412, 432]; // waiting-room chairs, a side table in the middle
 const BEDS = [20, 76, 132, 188, 244, 300, 356, 412];
 
 function floorFill(x, img, cv, rx, ry, rw, rh) {
@@ -135,19 +135,19 @@ export async function mountOffice(host, agents, onPick) {
   host.append(canvas, layer);
   const x = canvas.getContext('2d'); x.imageSmoothingEnabled = false;
   const F = (n) => load(`${BASE}/furniture/${n}.png`);
-  const [wood, plain, check, desk, pc1, pc2, pc3, pcOff, chair, sofaF, sofaB, sofaS, table, coffee, shelf, clock, plant, plant2, bigPlant, hanging, paint, paint2, bigPaint, bench, bin, board] = await Promise.all([
+  const [wood, plain, check, desk, pc1, pc2, pc3, pcOff, chair, sofaF, sofaB, sofaS, table, coffee, shelf, clock, plant, plant2, bigPlant, hanging, paint, paint2, bigPaint, bench, bin, board, waitChair, sideTable] = await Promise.all([
     load(`${BASE}/floors/floor_6.png`), load(`${BASE}/floors/floor_2.png`), load(`${BASE}/floors/floor_7.png`),
     F('DESK_FRONT'), F('PC_FRONT_ON_1'), F('PC_FRONT_ON_2'), F('PC_FRONT_ON_3'), F('PC_FRONT_OFF'), F('CUSHIONED_CHAIR_BACK'),
     F('SOFA_FRONT'), F('SOFA_BACK'), F('SOFA_SIDE'), F('COFFEE_TABLE'), F('COFFEE'), F('DOUBLE_BOOKSHELF'), F('CLOCK'),
     F('PLANT'), F('PLANT_2'), F('LARGE_PLANT'), F('HANGING_PLANT'), F('SMALL_PAINTING'), F('SMALL_PAINTING_2'), F('LARGE_PAINTING'),
-    F('WOODEN_BENCH'), F('BIN'), F('WHITEBOARD')]);
+    F('WOODEN_BENCH'), F('BIN'), F('WHITEBOARD'), F('CUSHIONED_CHAIR_FRONT'), F('SMALL_TABLE_FRONT')]);
   // who sits where
   const by = { work: [], idle: [], wait: [], sleep: [] };
   for (const a of agents) by[a.room].push(a);
   const seats = [];
   by.work.slice(0, DESKS.length).forEach((a, i) => seats.push({ a, kind: 'work', x: DESKS[i][0] + 16, y: DESKS[i][1] + 14, desk: i }));
   by.idle.slice(0, SOFA_SEATS.length).forEach((a, i) => seats.push({ a, kind: 'idle', ...SOFA_SEATS[i] }));
-  by.wait.slice(0, BENCHES.length).forEach((a, i) => seats.push({ a, kind: 'wait', x: BENCHES[i], y: 196 }));
+  by.wait.slice(0, BENCHES.length).forEach((a, i) => seats.push({ a, kind: 'wait', x: BENCHES[i], y: 202 }));
   by.sleep.slice(0, BEDS.length).forEach((a, i) => seats.push({ a, kind: 'sleep', x: BEDS[i], y: 330 }));
   for (const s of seats) s.sheet = await sheetFor(s.a.key, s.a.color, s.kind === 'sleep');
   const overflow = Object.fromEntries(Object.entries(by).map(([k, l]) => [k, Math.max(0, l.length - { work: DESKS, idle: SOFA_SEATS, wait: BENCHES, sleep: BEDS }[k].length)]));
@@ -157,12 +157,12 @@ export async function mountOffice(host, agents, onPick) {
     x.fillStyle = '#0e1018'; x.fillRect(0, 0, W, H);
     // floors
     floorFill(x, wood, { h: 24, s: 48, b: -62, colorize: true }, 0, 48, 256, 208);
-    floorFill(x, plain, { h: 214, s: 36, b: -52, colorize: true }, 272, 48, 208, 112);
-    floorFill(x, check, null, 272, 176, 208, 80);
+    floorFill(x, plain, { h: 214, s: 36, b: -52, colorize: true }, 272, 48, 208, 96);
+    floorFill(x, check, null, 272, 206, 208, 50);
     floorFill(x, wood, { h: 262, s: 22, b: -78, colorize: true }, 0, 320, 480, 96);
     // walls
-    wallFace(x, 0, 6, 256); wallFace(x, 272, 6, 208); wallFace(x, 0, 278, 480, '#232845');
-    x.fillStyle = '#0e1018'; x.fillRect(256, 0, 16, 96); x.fillRect(256, 144, 16, 128); x.fillRect(272, 160, 72, 16); x.fillRect(408, 160, 72, 16); x.fillRect(0, 256, 112, 22); x.fillRect(160, 256, 320, 22);
+    wallFace(x, 0, 6, 256); wallFace(x, 272, 6, 208); wallFace(x, 272, 163, 208, '#33405e'); wallFace(x, 0, 278, 480, '#232845');
+    x.fillStyle = '#0e1018'; x.fillRect(256, 0, 16, 96); x.fillRect(256, 144, 16, 128); x.fillRect(272, 144, 208, 19); x.fillRect(0, 256, 112, 22); x.fillRect(160, 256, 320, 22);
     // workroom decor
     x.drawImage(shelf, 24, 12); x.drawImage(shelf, 192, 12); x.drawImage(clock, 120, 8); x.drawImage(board, 152, 12);
     x.drawImage(hanging, 4, 6); x.drawImage(hanging, 236, 6); x.drawImage(bigPlant, 4, 204); x.drawImage(bin, 232, 236);
@@ -182,7 +182,10 @@ export async function mountOffice(host, agents, onPick) {
     x.save(); x.translate(424, 72); x.scale(-1, 1); x.drawImage(sofaS, 0, 0); x.restore();
     for (const s of seats.filter((z) => z.kind === 'idle')) drawChar(x, s.sheet, s.row, 7, s.x, s.y, s.flip);
     // waiting area
-    BENCHES.forEach((bx) => x.drawImage(bench, bx, 214));
+    // waiting room: clock and a painting on the wall, cushioned chairs in a row, a side table with coffee
+    x.drawImage(clock, 290, 166); x.drawImage(bigPaint, 360, 166); x.drawImage(paint, 430, 170); x.drawImage(plant2, 458, 218);
+    x.drawImage(sideTable, 352, 212); x.drawImage(coffee, 360, 218);
+    BENCHES.forEach((bx) => x.drawImage(waitChair, bx, 214));
     for (const s of seats.filter((z) => z.kind === 'wait')) {
       drawChar(x, s.sheet, 0, 7, s.x, s.y);
       // speech bubble with dots, blinking
