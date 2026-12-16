@@ -725,3 +725,22 @@ button.pc-link:hover{background:var(--surface)!important}
 .oa-wait .office-name{transform:translate(-50%,-150%)}
 .oa-sleep .office-name{bottom:auto;top:100%;transform:translate(-50%,3px)}
 .office-agent .zzz{left:75%;top:-10%}
+/* ===== skeleton loaders ===== */
+.sk{display:block;border-radius:6px;background:linear-gradient(90deg,var(--surface) 0%,color-mix(in srgb,var(--surface) 55%,var(--panel)) 40%,var(--surface) 80%);background-size:300% 100%;animation:sk 1.3s ease-in-out infinite}
+@keyframes sk{0%{background-position:100% 0}100%{background-position:0 0}}
+@media (prefers-reduced-motion:reduce){.sk,.sk-img{animation:none}}
+.sk-line{height:12px;margin:6px 0}.sk-line.lg{height:18px}.sk-line.xs{height:9px}
+.sk-circle{border-radius:50%;flex:none}
+.sk-msg{display:grid;grid-template-columns:40px minmax(0,1fr);column-gap:14px;padding:6px 16px;margin-top:14px}
+.sk-msg .sk-circle{width:40px;height:40px}
+.sk-stack{display:flex;flex-direction:column;gap:2px;min-width:0}
+.sk-row{display:flex;align-items:center;gap:10px;padding:8px 0}
+.sk-card{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:1em 1.1em;display:flex;flex-direction:column;gap:8px}
+.sk-img{background:linear-gradient(90deg,var(--surface) 0%,color-mix(in srgb,var(--surface) 55%,var(--panel)) 40%,var(--surface) 80%);background-size:300% 100%;animation:sk 1.3s ease-in-out infinite}
+.msg-image.sk-img{min-width:180px;min-height:120px}
+.office-skeleton{width:100%;aspect-ratio:480/416;border-radius:14px}
+.sk-app{display:grid;grid-template-columns:248px 1fr 312px;height:100vh;height:100dvh}
+.sk-app>div{padding:1em;display:flex;flex-direction:column;gap:6px;min-width:0}
+.sk-app .sk-side{background:var(--side);border-right:1px solid var(--line)}.sk-app .sk-pane{background:var(--side);border-left:1px solid var(--line)}
+.sk-app .sk-main{background:var(--panel);justify-content:flex-end;padding-bottom:1.4em}
+@media (max-width:900px){.sk-app{grid-template-columns:1fr}.sk-app .sk-side,.sk-app .sk-pane{display:none}}

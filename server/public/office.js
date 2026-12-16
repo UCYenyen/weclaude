@@ -126,13 +126,11 @@ let timer = null;
 // agents: [{key, name, owner, color, room: 'work'|'idle'|'wait'|'sleep', line}]; onPick(el, agent)
 export async function mountOffice(host, agents, onPick) {
   if (timer) { clearInterval(timer); timer = null; }
-  host.replaceChildren();
-  host.classList.add('office-map');
+  if (!host.firstChild) { const sk = document.createElement('div'); sk.className = 'sk office-skeleton'; sk.setAttribute('aria-label', 'Loading the office'); host.append(sk); }
   const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
   canvas.setAttribute('role', 'img');
   canvas.setAttribute('aria-label', `Office: ${['work', 'wait', 'idle', 'sleep'].map((r) => `${ROOMS[r].label} ${agents.filter((a) => a.room === r).map((a) => a.name).join(', ') || 'empty'}`).join('; ')}`);
   const layer = document.createElement('div'); layer.className = 'office-layer';
-  host.append(canvas, layer);
   const x = canvas.getContext('2d'); x.imageSmoothingEnabled = false;
   const F = (n) => load(`${BASE}/furniture/${n}.png`);
   const [wood, plain, check, desk, pc1, pc2, pc3, pcOff, chair, sofaF, sofaB, sofaS, table, coffee, shelf, clock, plant, plant2, bigPlant, hanging, paint, paint2, bigPaint, bench, bin, board, waitChair, sideTable] = await Promise.all([
@@ -150,6 +148,8 @@ export async function mountOffice(host, agents, onPick) {
   by.wait.slice(0, BENCHES.length).forEach((a, i) => seats.push({ a, kind: 'wait', x: BENCHES[i], y: 202 }));
   by.sleep.slice(0, BEDS.length).forEach((a, i) => seats.push({ a, kind: 'sleep', x: BEDS[i], y: 330 }));
   for (const s of seats) s.sheet = await sheetFor(s.a.key, s.a.color, s.kind === 'sleep');
+  host.classList.add('office-map');
+  host.replaceChildren(canvas, layer);
   const overflow = Object.fromEntries(Object.entries(by).map(([k, l]) => [k, Math.max(0, l.length - { work: DESKS, idle: SOFA_SEATS, wait: BENCHES, sleep: BEDS }[k].length)]));
 
   let tick = 0;

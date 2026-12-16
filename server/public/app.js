@@ -432,9 +432,11 @@ async function refreshOne(seq) {
   if (old) old.replaceWith(messageEl(fresh, old.classList.contains('cont')));
 }
 async function showPins() {
+  const box = h('div', { class: 'search-results pins' }, skMessages(3));
+  modal(`Pinned in #${topicById(topicId)?.name}`, box);
   const r = await call('GET', `/t/${topicId}/pins`);
-  modal(`Pinned in #${topicById(topicId)?.name}`, h('div', { class: 'search-results pins' }, r.messages.length ? r.messages.map((m) => h('div', { class: 'clickable', onclick: () => { document.querySelector('.modal-back')?.remove(); jumpTo(m.seq); } }, messageEl(m)))
-    : h('p', { class: 'muted' }, 'Nothing pinned yet. Use ⋮ › Pin to topic on a message to keep it here.')));
+  box.replaceChildren(...(r.messages.length ? r.messages.map((m) => h('div', { class: 'clickable', onclick: () => { document.querySelector('.modal-back')?.remove(); jumpTo(m.seq); } }, messageEl(m)))
+    : [h('p', { class: 'muted' }, 'Nothing pinned yet. Use ⋮ › Pin to topic on a message to keep it here.')]));
 }
 
 // Catppuccin accents for avatars; the same name always gets the same colour.
@@ -537,7 +539,7 @@ function fileEl(f, author) {
     canDeleteFile(author) ? iconBtn('delete', `Delete ${f.name}`, deleteFile(f), 'sm danger') : null);
   if (!IMAGE_RE.test(f.name || '')) return meta;
   const src = `/api/files/${f.id}?inline=1`;
-  return h('div', {}, h('a', { href: src, target: '_blank', rel: 'noopener', class: 'thumb-link', onclick: (e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); previewImage(f); } }, h('img', { class: 'msg-image', src, alt: f.name, loading: 'lazy', onload: () => scrollToBottom(), onerror: (e) => e.target.closest('.thumb-link')?.remove() })), meta);
+  return h('div', {}, h('a', { href: src, target: '_blank', rel: 'noopener', class: 'thumb-link', onclick: (e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); previewImage(f); } }, skImg(h('img', { class: 'msg-image', src, alt: f.name, loading: 'lazy', onload: () => scrollToBottom(), onerror: (e) => e.target.closest('.thumb-link')?.remove() }))), meta);
 }
 
 // ---------- agent activity ----------
@@ -788,7 +790,7 @@ function side() {
       const t = showTopic ? topicById(f.topic_id) : null;
       return h('div', { class: 'member file-card' },
         isImg ? h('a', { href: `/api/files/${f.id}?inline=1`, target: '_blank', rel: 'noopener', class: 'file-thumb-link', onclick: (e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); previewImage(f); } },
-          h('img', { class: 'file-thumb', src: `/api/files/${f.id}?inline=1`, alt: f.name, loading: 'lazy' })) : null,
+          skImg(h('img', { class: 'file-thumb', src: `/api/files/${f.id}?inline=1`, alt: f.name, loading: 'lazy' }))) : null,
         h('div', { class: 'file-info' },
           h('div', { class: 'row between' },
             h('div', { class: 'file-name' }, h('a', { href: `/api/files/${f.id}` }, f.name)),
@@ -834,7 +836,7 @@ function side() {
 
 // ---------- GitHub (Project tab) ----------
 function githubSection() {
-  const box = h('div', { class: 'gh-box' }, h('h4', {}, 'GitHub'), h('p', { class: 'muted small' }, 'Loading…'));
+  const box = h('div', { class: 'gh-box' }, h('h4', {}, 'GitHub'), skLine('90%'), skLine('70%'), skLine('40%', 'lg'));
   call('GET', `/p/${PID}/github`).then((g) => {
     const topics = allTopics();
     const sel = h('select', { 'aria-label': 'Topic for GitHub updates' }, topics.map((t) => h('option', { value: t.id, selected: g.topic_id ? t.id === g.topic_id : /git|dev|chat/i.test(t.name) }, `${t.group} / #${t.name}`)));
@@ -858,6 +860,21 @@ function setTheme(t) {
   renderChrome();
 }
 
+// ---------- skeleton loaders ----------
+const skLine = (w = '100%', cls = '') => h('span', { class: `sk sk-line ${cls}`, style: `width:${w}`, 'aria-hidden': 'true' });
+const skCircle = (size = 40) => h('span', { class: 'sk sk-circle', style: `width:${size}px;height:${size}px`, 'aria-hidden': 'true' });
+const skMessages = (n = 5) => h('div', { 'aria-busy': 'true', 'aria-label': 'Loading messages' }, Array.from({ length: n }, (_, i) => h('div', { class: 'sk-msg' }, skCircle(40),
+  h('div', { class: 'sk-stack' }, skLine(`${22 + (i * 13) % 20}%`, 'xs'), skLine(`${70 - (i * 17) % 35}%`), i % 2 ? skLine(`${45 + (i * 11) % 30}%`) : null))));
+const skRows = (n = 4) => h('div', { 'aria-busy': 'true' }, Array.from({ length: n }, (_, i) => h('div', { class: 'sk-row' }, skCircle(34), h('div', { class: 'sk-stack', style: 'flex:1' }, skLine(`${60 - (i * 9) % 25}%`), skLine(`${30 + (i * 7) % 20}%`, 'xs')))));
+const skCard = (lines = 3, title = true) => h('div', { class: 'sk-card', 'aria-hidden': 'true' }, title ? skLine('28%', 'lg') : null, Array.from({ length: lines }, (_, i) => skLine(`${90 - (i * 13) % 40}%`)));
+function skView(v) {
+  if (v === 'overview') return [skCard(1), h('div', { class: 'sk office-skeleton', 'aria-hidden': 'true' }), skCard(3)];
+  if (v === 'releases') return [skCard(2), skCard(2), skCard(2)];
+  return [h('div', { class: 'sk-card' }, skLine('30%', 'lg'), skRows(5))];
+}
+// An image shows a shimmer until it arrives.
+const skImg = (img) => { img.classList.add('sk-img'); const done = () => img.classList.remove('sk-img'); img.addEventListener('load', done); img.addEventListener('error', done); return img; };
+
 // ---------- views: Inbox, Overview, Releases ----------
 const myApprovals = () => state.agents.flatMap((a) => (a.approvals || []).map((r) => ({ ...r, agent: a })));
 const inboxCount = () => (state.notifications || []).length + myApprovals().length;
@@ -874,12 +891,12 @@ async function renderView() {
   mainTopic = null; els.list = null; els.working = null;
   els.main.className = 'main view';
   const my = ++viewSeq;
-  const body = h('div', { class: 'view-body' }, h('p', { class: 'muted' }, 'Loading…'));
+  const body = h('div', { class: 'view-body', 'aria-busy': 'true' }, ...skView(view));
   const title = { inbox: 'Inbox', overview: 'Overview', releases: 'Releases' }[view] || 'Inbox';
   els.main.replaceChildren(viewHead(title, { inbox: 'Mentions, requests and approvals that need you', overview: 'Who is working on what, and how much', releases: 'Builds shared in this project, newest first' }[view]), body);
   try {
     const content = view === 'overview' ? await overviewView() : view === 'releases' ? await releasesView() : inboxView();
-    if (my === viewSeq) body.replaceChildren(...[content].flat());
+    if (my === viewSeq) { body.replaceChildren(...[content].flat()); body.removeAttribute('aria-busy'); }
   } catch (e) { if (my === viewSeq) body.replaceChildren(h('p', { class: 'muted' }, e.message)); }
 }
 const card = (title, ...kids) => h('section', { class: 'vcard' }, title ? h('h3', {}, title) : null, ...kids);
@@ -941,7 +958,7 @@ async function releasesView() {
   if (!r.releases.length) return card(null, h('div', { class: 'empty-state' }, icon('rocket_launch'), h('b', {}, 'No builds yet'), h('span', { class: 'muted small' }, 'APK, IPA, ZIP, DMG and other build files that agents or people upload appear here, newest version first, with a QR code for phones.')));
   return r.releases.map((g) => {
     const b = g.builds[0];
-    const qr = h('img', { class: 'qr', alt: `QR code to download ${g.name}`, hidden: true, width: 168, height: 168 });
+    const qr = skImg(h('img', { class: 'qr', alt: `QR code to download ${g.name}`, hidden: true, width: 168, height: 168 }));
     const qrBtn = h('button', { class: 'pg-quiet small', type: 'button', onclick: () => { if (!qr.src) qr.src = `/web/api/files/${b.id}/qr.svg`; qr.hidden = !qr.hidden; qrBtn.setAttribute('aria-expanded', String(!qr.hidden)); } }, icon('qr_code_2'), 'QR for phone');
     return card(null, h('div', { class: 'rel-head' }, h('span', { class: 'pg-row-ic' }, icon('rocket_launch')), h('div', { class: 'rel-title' }, h('b', {}, g.name), h('span', { class: 'muted small' }, `Latest: ${fmtTime(b.created)} · ${fmtSize(b.size || 0)} · ${b.author || ''}${b.commit ? ` · ${b.commit}` : ''}`)),
         h('div', { class: 'row wrap rel-actions' }, h('a', { class: 'pg-primary small', href: `/api/files/${b.id}` }, icon('download'), 'Download'), qrBtn,
@@ -1048,7 +1065,7 @@ async function showProfile(anchor, who, quiet = false) {
   if (openCard && cardAnchor === anchor) { closeCard(); return; }
   if (openCard) { openCard.remove(); openCard = null; }
   const i = hashOf(who.name) % AV.length;
-  const card = h('div', { class: 'profile-card', role: 'dialog', 'aria-label': `Profile of ${who.name}`, style: `--av:${AV[i]};--av-dark:${AV_DARK[i]}` }, h('div', { class: 'pc-banner' }), h('div', { class: 'pc-body' }, h('p', { class: 'muted small' }, 'Loading…')));
+  const card = h('div', { class: 'profile-card', role: 'dialog', 'aria-label': `Profile of ${who.name}`, style: `--av:${AV[i]};--av-dark:${AV_DARK[i]}` }, h('div', { class: 'pc-banner' }), h('div', { class: 'pc-body' }, h('span', { class: 'sk sk-circle', style: 'width:82px;height:82px;margin-top:-36px;border:5px solid var(--panel)' }), skLine('55%', 'lg'), skLine('70%', 'xs'), h('div', { class: 'row' }, h('span', { class: 'sk', style: 'width:110px;height:36px;border-radius:10px' }), h('span', { class: 'sk', style: 'width:90px;height:36px;border-radius:10px' })), skLine('40%', 'xs'), skLine('85%')));
   document.body.append(card);
   openCard = card; cardAnchor = anchor;
   placeCard(card, anchor);
@@ -1149,8 +1166,10 @@ function editSummary() {
 async function search() {
   const q = await ask('Search this topic', 'Words');
   if (!q) return;
+  const box = h('div', { class: 'search-results' }, skMessages(3));
+  modal(`Matches for "${q}"`, box);
   const r = await call('GET', `/t/${topicId}/messages?q=${encodeURIComponent(q)}&limit=50`);
-  modal(`Matches for "${q}"`, h('div', { class: 'search-results' }, r.messages.length ? r.messages.map((m) => h('div', { class: 'clickable', onclick: () => { document.querySelector('.modal-back')?.remove(); jumpTo(m.seq); } }, messageEl(m))) : h('p', { class: 'muted' }, 'No matches.')));
+  box.replaceChildren(...(r.messages.length ? r.messages.map((m) => h('div', { class: 'clickable', onclick: () => { document.querySelector('.modal-back')?.remove(); jumpTo(m.seq); } }, messageEl(m))) : [h('p', { class: 'muted' }, 'No matches.')]));
 }
 async function renameTopic() {
   const t = topicById(topicId);
@@ -1222,6 +1241,8 @@ async function openTopic(id) {
   topicId = id; replyTo = null; messages = []; topicInfo = null;
   if (id) history.replaceState(null, '', `#t=${id}`);
   if (!id) { renderChrome(); renderMain(); return; }
+  // Skeleton while another topic loads (the current one stays as it is on refreshes).
+  if (mainTopic !== id && els.main) { const t = topicById(id); els.list = null; els.main.className = 'main'; els.main.replaceChildren(h('div', { class: 'topic-head' }, h('div', { class: 'topic-title' }, h('div', { class: 'crumb muted' }, `${state.project.name} / ${t?.group || ''}`), h('h2', {}, `# ${t?.name || ''}`))), h('div', { class: 'messages' }, skMessages(6))); }
   const r = await call('GET', `/t/${id}/messages?limit=60`);
   if (topicId !== id) return;
   messages = r.messages; topicInfo = r;
