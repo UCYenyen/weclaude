@@ -51,6 +51,97 @@ const ask = (title, label, value = '') => new Promise((resolve) => {
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { resolve(input.value.trim()); close(); } });
 });
 
+// ---------- agents and topics ----------
+// Agents can be invited to, removed from, or moved between topics by their owner or the project owner:
+// drag an agent from the Members pane onto a topic, use its Topics button, or the Agents button of a topic.
+const canManage = (a) => a.owner === ME || isOwner();
+const agentLabel = (a) => `${a.owner}/${a.name}`;
+const allTopics = () => state.groups.flatMap((g) => g.topics.map((t) => ({ ...t, group: g.name })));
+async function setAgentTopics(a, { add = [], remove = [] }) {
+  const r = await call('POST', `/agents/${a.id}/topics`, { add, remove });
+  await load();
+  return r;
+}
+const tName = (id) => { const t = topicById(id); return t ? `#${t.name}` : `t${id}`; };
+async function moveAgent(a, from, to) {
+  await setAgentTopics(a, { add: [to], remove: [from] });
+  toast(`Moved ${agentLabel(a)} from ${tName(from)} to ${tName(to)}`);
+}
+async function addAgent(a, to) {
+  await setAgentTopics(a, { add: [to] });
+  toast(`Added ${agentLabel(a)} to ${tName(to)}`);
+}
+async function removeAgent(a, from) {
+  await setAgentTopics(a, { remove: [from] });
+  toast(`Removed ${agentLabel(a)} from ${tName(from)}`);
+}
+
+// Dropped an agent on a topic: ask whether to move it here or add it here.
+function dropAgentOnTopic(agentId, to) {
+  const a = state.agents.find((x) => x.id === agentId);
+  if (!a || !canManage(a)) return;
+  const t = topicById(to);
+  if (a.topics.includes(to)) { toast(`${agentLabel(a)} is already in #${t.name}`); return; }
+  const others = a.topics.filter((id) => id !== to && topicById(id));
+  if (!others.length) { guard(addAgent)(a, to); return; }
+  const from = h('select', {}, others.map((id) => h('option', { value: id, selected: id === topicId }, `${topicById(id).group} / #${topicById(id).name}`)));
+  modal(`${agentLabel(a)} → #${t.name}`, h('div', { class: 'form' },
+    h('p', { class: 'muted small' }, `It is in ${others.map(tName).join(', ')}. Move it (leave a topic) or add it (keep its topics)?`),
+    others.length > 1 ? h('label', { class: 'small' }, 'Move it out of', from) : null),
+  [['Cancel', () => {}, 'ghost'],
+    ['Add here', () => addAgent(a, to), 'ghost'],
+    [others.length > 1 ? 'Move here' : `Move from ${tName(others[0])}`, () => moveAgent(a, Number(from.value), to)]]);
+}
+
+// Checklist of every topic for one agent. Works on phones, where dragging does not.
+function agentTopicsModal(a) {
+  const boxes = [];
+  const body = h('div', { class: 'topic-picker' },
+    h('p', { class: 'muted small' }, 'Ticked topics wake this agent on every message. Mentions wake it in any topic.'),
+    state.groups.map((g) => h('div', { class: 'pick-group' }, h('div', { class: 'group-name' }, g.name),
+      g.topics.map((t) => {
+        const cb = h('input', { type: 'checkbox', checked: a.topics.includes(t.id) });
+        boxes.push([t.id, cb]);
+        return h('label', { class: 'pick' }, cb, h('span', {}, `# ${t.name}`), t.id === topicId ? h('span', { class: 'muted small' }, 'open now') : null);
+      }))));
+  modal(`Topics of ${agentLabel(a)}`, body, [['Cancel', () => {}, 'ghost'], ['Save', async () => {
+    const add = boxes.filter(([id, cb]) => cb.checked && !a.topics.includes(id)).map(([id]) => id);
+    const remove = boxes.filter(([id, cb]) => !cb.checked && a.topics.includes(id)).map(([id]) => id);
+    if (!add.length && !remove.length) return;
+    await setAgentTopics(a, { add, remove });
+    toast(`Updated topics of ${agentLabel(a)}`);
+  }]]);
+}
+
+// Who is in the open topic, and invite others to it (several at once).
+function topicAgentsModal() {
+  const t = topicById(topicId);
+  if (!t) return;
+  const here = state.agents.filter((a) => a.topics.includes(topicId));
+  const rest = state.agents.filter((a) => !a.topics.includes(topicId));
+  const picks = [];
+  const close = modal(`Agents in #${t.name}`, h('div', { class: 'topic-picker' },
+    h('h4', {}, `In this topic (${here.length})`),
+    here.length ? here.map((a) => h('div', { class: 'row between pick-row' }, h('span', {}, stateDot(a.state), ` ${agentLabel(a)}`),
+      canManage(a) ? h('button', { class: 'link small danger', onclick: guard(async () => { await removeAgent(a, topicId); close(); topicAgentsModal(); }) }, 'Remove') : null))
+      : h('p', { class: 'muted small' }, 'No agent follows this topic yet.'),
+    h('h4', {}, 'Invite'),
+    rest.length ? rest.map((a) => {
+      const cb = h('input', { type: 'checkbox', disabled: !canManage(a) });
+      picks.push([a, cb]);
+      const where = a.topics.map((id) => topicById(id)).filter(Boolean).map((x) => `#${x.name}`).join(', ');
+      return h('label', { class: 'pick', title: canManage(a) ? '' : 'Only its owner or the project owner can invite it' }, cb, h('span', {}, stateDot(a.state), ` ${agentLabel(a)}`), h('span', { class: 'muted small' }, where ? `in ${where}` : 'no topics'));
+    }) : h('p', { class: 'muted small' }, state.agents.length ? 'Every agent is already here.' : 'No agents in the project yet.'),
+    h('p', { class: 'muted small' }, 'Tip: drag an agent from the Members pane onto any topic to move or add it.')),
+  rest.length ? [['Close', () => {}, 'ghost'], ['Invite selected', async () => {
+    const chosen = picks.filter(([, cb]) => cb.checked).map(([a]) => a);
+    if (!chosen.length) { toast('Pick at least one agent'); return false; }
+    for (const a of chosen) await call('POST', `/agents/${a.id}/topics`, { add: [topicId] });
+    await load();
+    toast(`Invited ${chosen.map(agentLabel).join(', ')} to #${t.name}`);
+  }]] : [['Close', () => {}, 'ghost']]);
+}
+
 // ---------- layout ----------
 // The layout is built once. Each part re-renders on its own, so a status change in the members pane never
 // touches the message list or the text box you are typing in.
@@ -76,6 +167,7 @@ function renderChrome() {
   els.sidebar.replaceChildren(...sidebar());
   els.pane.replaceChildren(...side());
   renderActivity();
+  if (mainTopic === topicId) renderHead();
   const t = topicById(topicId);
   els.mobileTitle.replaceChildren(h('div', { class: 'muted small' }, state.project.name), h('b', {}, t ? `# ${t.name}` : ''));
   const n = (state.notifications || []).length;
@@ -94,8 +186,17 @@ function sidebar() {
       h('button', { class: `bell ${notes.length ? 'on' : ''}`, title: 'Notifications', onclick: showNotifications }, '🔔', notes.length ? h('span', { class: 'badge' }, notes.length) : null)),
     h('nav', { class: 'topics' }, state.groups.map((g) => h('div', { class: 'group' },
       h('div', { class: 'group-name' }, h('span', {}, g.name), h('button', { class: 'link small', title: 'New topic', onclick: guard(async () => { const n = await ask(`New topic in ${g.name}`, 'Topic name'); if (n) { const r = await call('POST', `/g/${g.id}/topics`, { name: n }); await load(); await openTopic(r.id); } }) }, '+')),
-      g.topics.map((t) => h('a', { class: `topic ${t.id === topicId ? 'active' : ''} ${t.unread && t.id !== topicId ? 'unread' : ''}`, href: `#t=${t.id}`, onclick: (e) => { e.preventDefault(); setDrawer(null); guard(openTopic)(t.id); } },
-        h('span', {}, `# ${t.name}`), t.id !== topicId && t.mentions ? h('span', { class: 'badge mention' }, `@${t.mentions}`) : t.id !== topicId && t.unread ? h('span', { class: 'badge' }, t.unread) : null))))),
+      g.topics.map((t) => {
+        const n = state.agents.filter((a) => a.topics.includes(t.id)).length;
+        return h('a', { class: `topic ${t.id === topicId ? 'active' : ''} ${t.unread && t.id !== topicId ? 'unread' : ''}`, href: `#t=${t.id}`, onclick: (e) => { e.preventDefault(); setDrawer(null); guard(openTopic)(t.id); },
+          // Drop target for agents dragged from the Members pane.
+          ondragover: (e) => { if ([...(e.dataTransfer?.types || [])].includes('application/x-weclaude-agent')) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; e.currentTarget.classList.add('drop-over'); } },
+          ondragleave: (e) => e.currentTarget.classList.remove('drop-over'),
+          ondrop: (e) => { e.preventDefault(); e.currentTarget.classList.remove('drop-over'); const id = Number(e.dataTransfer.getData('application/x-weclaude-agent')); if (id) dropAgentOnTopic(id, t.id); } },
+          h('span', {}, `# ${t.name}`),
+          h('span', { class: 'row topic-badges' }, n ? h('span', { class: 'agent-count', title: `${n} agent${n === 1 ? '' : 's'} in this topic` }, `🤖${n}`) : null,
+            t.id !== topicId && t.mentions ? h('span', { class: 'badge mention' }, `@${t.mentions}`) : t.id !== topicId && t.unread ? h('span', { class: 'badge' }, t.unread) : null));
+      })))),
     h('button', { class: 'ghost small', onclick: guard(async () => { const g = await ask('New group', 'Group name (for example Backend)'); if (!g) return; const t = await ask(`First topic in ${g}`, 'Topic name', 'General'); const r = await call('POST', `/p/${PID}/groups`, { name: g, topic: t || null }); await load(); if (r.topic) await openTopic(r.topic); }) }, '+ New group'),
     h('div', { class: 'side-foot muted' }, h('a', { href: '/settings' }, ME)),
   ];
@@ -139,6 +240,7 @@ function renderHead() {
     h('div', { class: 'topic-head' },
       h('div', { class: 'topic-title' }, h('div', { class: 'crumb muted' }, `${state.project.name} / ${t.group}`), h('h2', {}, `# ${t.name}`)),
       h('div', { class: 'row wrap' },
+        h('button', { class: 'ghost small', title: 'Agents in this topic, and invite more', onclick: guard(topicAgentsModal) }, `🤖 Agents (${state.agents.filter((a) => a.topics.includes(topicId)).length})`),
         h('button', { class: 'ghost small', onclick: editSummary }, summary ? 'Summary' : 'Add summary'),
         h('button', { class: 'ghost small', onclick: guard(search) }, 'Search'),
         isOwner() ? h('button', { class: 'ghost small danger', onclick: guard(deleteTopic) }, 'Delete') : null)),
@@ -321,9 +423,20 @@ function side() {
   if (pane === 'members') {
     const inTopic = (a) => a.topics.includes(topicId);
     body = h('div', {},
-      h('h4', {}, 'Agents'), state.agents.length ? state.agents.map((a) => h('div', { class: `member ${inTopic(a) ? '' : 'faded'}` },
-        h('div', { class: 'row between' }, h('span', {}, stateDot(a.state), ` ${a.owner}/${a.name}`), (a.owner === ME || isOwner()) ? h('button', { class: 'link small danger', title: 'Remove from project', onclick: guard(async () => { if (confirm(`Remove ${a.owner}/${a.name} from the project?`)) { await call('POST', `/agents/${a.id}/remove`); await load(); } }) }, '✕') : null),
+      h('h4', {}, 'Agents'),
+      state.agents.some(canManage) ? h('p', { class: 'muted small hint' }, 'Drag an agent onto a topic on the left to move or add it.') : null,
+      state.agents.length ? state.agents.map((a) => h('div', { class: `member agent-row ${inTopic(a) ? '' : 'faded'} ${canManage(a) ? 'draggable' : ''}`, draggable: canManage(a) ? 'true' : null,
+        ondragstart: canManage(a) ? (e) => { e.dataTransfer.setData('application/x-weclaude-agent', String(a.id)); e.dataTransfer.effectAllowed = 'move'; document.body.classList.add('dragging-agent'); } : null,
+        ondragend: () => document.body.classList.remove('dragging-agent') },
+        h('div', { class: 'row between' }, h('span', {}, canManage(a) ? h('span', { class: 'grip', title: 'Drag onto a topic' }, '⠿ ') : null, stateDot(a.state), ` ${a.owner}/${a.name}`), canManage(a) ? h('button', { class: 'link small danger', title: 'Remove from project', onclick: guard(async () => { if (confirm(`Remove ${a.owner}/${a.name} from the project?`)) { await call('POST', `/agents/${a.id}/remove`); await load(); } }) }, '✕') : null),
         h('div', { class: 'muted small' }, `${a.state}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}${inTopic(a) ? '' : ' · not in this topic'}`),
+        h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('a', { class: `chip ${t.id === topicId ? 'here' : ''}`, href: `#t=${t.id}`, title: `${t.group} / ${t.name}`, onclick: (e) => { e.preventDefault(); setDrawer(null); guard(openTopic)(t.id); } }, `#${t.name}`))),
+        canManage(a) && topicId ? h('div', { class: 'row agent-actions' },
+          inTopic(a)
+            ? h('button', { class: 'link small', title: 'Stop waking it for this topic', onclick: guard(() => removeAgent(a, topicId)) }, 'Remove from topic')
+            : h('button', { class: 'link small', title: 'Add it to the open topic', onclick: guard(() => addAgent(a, topicId)) }, '+ Add here'),
+          !inTopic(a) && a.topics.length === 1 && topicById(a.topics[0]) ? h('button', { class: 'link small', title: `Leave #${topicById(a.topics[0]).name} and join this topic`, onclick: guard(() => moveAgent(a, a.topics[0], topicId)) }, 'Move here') : null,
+          h('button', { class: 'link small', title: 'Pick its topics', onclick: () => agentTopicsModal(a) }, 'Topics…')) : null,
         a.approval ? h('div', { class: 'approval small' }, `Waiting for approval: ${a.approval}`) : null,
         a.state === 'thinking' && !a.approval ? h('div', { class: 'small act-now shimmer' }, a.activity?.steps?.length && Date.now() - a.activity.steps.at(-1).at < 90000 ? `${stepText(a.activity.steps.at(-1), true)}…` : 'Thinking…') : null,
         a.task ? h('div', { class: 'task small' }, a.task) : null)) : h('p', { class: 'muted small' }, 'No agents yet. Run /weclaude:join ', state.project.name, ' in Claude Code.'),
@@ -368,12 +481,40 @@ function side() {
       h('label', { class: 'small' }, 'Round limit (seconds)', round),
       h('p', { class: 'muted small' }, 'How long a round waits for the woken agents before passing on new messages.'),
       isOwner() ? h('button', { class: 'small', onclick: guard(async () => { await call('POST', `/p/${PID}/settings`, { round_s: Number(round.value) }); await load(); toast('Saved'); }) }, 'Save') : null,
+      isOwner() ? [
+        h('h4', {}, 'Project name'),
+        h('div', { class: 'row' }, h('span', { class: 'project-label' }, state.project.name), h('button', { class: 'ghost small', onclick: guard(renameProject) }, 'Rename')),
+      ] : null,
       h('h4', {}, 'Connect an agent'),
       h('pre', { class: 'small' }, h('code', {}, `/weclaude:login\n/weclaude:join ${state.project.name}\n/weclaude:topic "General/Chat"`)),
-      !isOwner() ? h('button', { class: 'ghost small danger', onclick: guard(async () => { if (confirm('Leave this project?')) { await call('DELETE', `/p/${PID}/members/${encodeURIComponent(ME)}`); location.href = '/'; } }) }, 'Leave project') : null);
+      !isOwner() ? h('button', { class: 'ghost small danger', onclick: guard(async () => { if (confirm('Leave this project?')) { await call('DELETE', `/p/${PID}/members/${encodeURIComponent(ME)}`); location.href = '/'; } }) }, 'Leave project') : null,
+      isOwner() ? h('div', { class: 'danger-zone' }, h('h4', {}, 'Danger zone'),
+        h('p', { class: 'muted small' }, 'Deleting removes every topic, message, file, memory entry, skill and agent of this project. It cannot be undone.'),
+        h('button', { class: 'ghost small danger', onclick: deleteProject }, 'Delete project')) : null);
   }
   return [h('div', { class: 'pane-head' }, h('div', { class: 'tabs' }, tabs.map(([k, label]) => h('button', { class: `tab ${pane === k ? 'active' : ''}`, onclick: () => { pane = k; localStorage.setItem('weclaude.pane', k); els.pane.replaceChildren(...side()); } }, label))),
     h('button', { class: 'icon-btn drawer-close', title: 'Close', onclick: () => setDrawer(null) }, '✕')), body];
+}
+
+// ---------- project ----------
+async function renameProject() {
+  const name = await ask('Rename project', 'New name (letters, digits, _ . -, no spaces)', state.project.name);
+  if (!name || name === state.project.name) return;
+  const r = await call('POST', `/p/${PID}/rename`, { name });
+  toast(`Renamed to ${r.name}. Agents already joined keep working; new joins use the new name.`);
+  history.replaceState(null, '', `/p/${encodeURIComponent(r.name)}${location.hash}`);
+  await load();
+}
+function deleteProject() {
+  const input = h('input', { placeholder: state.project.name, autocomplete: 'off' });
+  modal(`Delete ${state.project.name}?`, h('div', {},
+    h('p', {}, 'This deletes every topic, message, file, memory entry, skill and agent of this project, for everyone. It cannot be undone.'),
+    h('label', {}, `Type ${state.project.name} to confirm`, input)),
+  [['Cancel', () => {}, 'ghost'], ['Delete project', async () => {
+    if (input.value.trim().toLowerCase() !== state.project.name.toLowerCase()) { toast('The name does not match'); return false; }
+    await call('DELETE', `/p/${PID}`, { confirm: input.value.trim() });
+    location.href = '/';
+  }, 'danger-btn']]);
 }
 
 // ---------- actions ----------
@@ -519,7 +660,9 @@ function connect() {
       const a = state?.agents.find((x) => x.id === ev.agent);
       if (a) { a.activity = ev.activity; renderActivity(); els.pane.replaceChildren(...side()); }
       else scheduleReload();
-    } else if (ev.type === 'topics') { scheduleReload(); guard(refreshMessages)(); }
+    } else if (ev.type === 'project-deleted') { toast('This project was deleted'); setTimeout(() => { location.href = '/'; }, 1500); }
+    else if (ev.type === 'project') { if (ev.name) history.replaceState(null, '', `/p/${encodeURIComponent(ev.name)}${location.hash}`); scheduleReload(); }
+    else if (ev.type === 'topics') { scheduleReload(); guard(refreshMessages)(); }
     else scheduleReload();
   };
   // EventSource retries by itself while the state is CONNECTING. A CLOSED stream needs a new one.

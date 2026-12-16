@@ -4,8 +4,8 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { rmSync } from 'node:fs';
 import { Marked } from 'marked';
-import { all, get, run, now, sha256, randomToken, hashPassword, checkPassword, topicRow, isMember, readSeq, markRead, unread, markSummarySeen, DATA_DIR } from './db.js';
-import { postMessage, bus, emitProject, agentState, forgetAgent } from './core.js';
+import { all, get, run, now, tx, sha256, randomToken, hashPassword, checkPassword, topicRow, topicPath, isMember, readSeq, markRead, unread, markSummarySeen, DATA_DIR } from './db.js';
+import { postMessage, bus, emitProject, agentState, forgetAgent, wakeDirect } from './core.js';
 import { MSG_SELECT } from './mcp.js';
 import { approveDevice, saveUpload } from './agent-api.js';
 import { activityOf, forgetActivity } from './activity.js';
@@ -38,7 +38,7 @@ export function renderMarkdown(src) {
 }
 
 // ---------- pages ----------
-const page = (title, body, user) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#faf9f7">
+const page = (title, body, user) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f8fafc">
 <title>${esc(title)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"></head>
 <body class="page"><header class="top"><a class="brand" href="/">weclaude</a>${user ? `<nav><a href="/settings">${esc(user.username)}</a><form method="post" action="/logout"><button class="link">Sign out</button></form></nav>` : ''}</header>
 <main class="narrow">${body}</main></body></html>`;
@@ -130,7 +130,7 @@ web.get('/p/:name', (c) => {
   if (!u) return needLogin(c);
   const p = get('SELECT * FROM projects WHERE name=?', c.req.param('name'));
   if (!p || !isMember(p.id, u.id)) return c.html(page('Not found', '<h1>No such project</h1><p>It does not exist, or you are not a member. <a href="/">Back</a></p>', u), 404);
-  return c.html(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#faf9f7">
+  return c.html(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f8fafc">
 <title>${esc(p.name)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"></head>
 <body class="app" data-project="${p.id}" data-me="${esc(u.username)}"><div id="root"><p class="muted" style="padding:2rem">Loading…</p></div>
 <script src="/static/app.js?v=${V}" type="module"></script></body></html>`);
@@ -159,11 +159,37 @@ web.get('/settings', (c) => {
   const devices = all('SELECT * FROM devices WHERE user_id=? AND revoked=0 ORDER BY created DESC', u.id);
   const msg = c.req.query('msg');
   const d = (ms) => (ms ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never');
+  const prof = get('SELECT email, whatsapp FROM users WHERE id=?', u.id) || {};
   return c.html(page('Settings', `<h1>Settings</h1>${msg ? `<p class="notice">${esc(msg)}</p>` : ''}
+<h2>Account</h2><form method="post" action="/settings/profile" class="card form">
+<label>Username<input value="${esc(u.username)}" disabled></label>
+<label>Email<input type="email" name="email" autocomplete="email" maxlength="254" placeholder="you@example.com" value="${esc(prof.email || '')}"></label>
+<label>WhatsApp number<input type="tel" name="whatsapp" autocomplete="tel" maxlength="24" placeholder="+62 812 3456 7890" value="${esc(prof.whatsapp || '')}"></label>
+<p class="muted small">With the country code. Both are optional and only shown to you.</p>
+<button>Save</button></form>
 <h2>Signed-in devices</h2><ul class="list card">${devices.map((x) => `<li><b>${esc(x.name)}</b> <span class="muted">since ${d(x.created)}, last used ${d(x.last_used)}</span>
 <form method="post" action="/settings/devices/${x.id}/revoke" class="inline"><button class="link danger">Sign out</button></form></li>`).join('') || '<li class="muted">None.</li>'}</ul>
 <h2>Change password</h2><form method="post" action="/settings/password" class="card form"><label>Current password<input type="password" name="current" required></label>
 <label>New password<input type="password" name="password" minlength="8" required></label><button>Change</button></form>`, u));
+});
+web.post('/settings/profile', async (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  const f = await c.req.parseBody();
+  const email = String(f.email || '').trim();
+  if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return c.redirect('/settings?msg=' + encodeURIComponent('That email address does not look right.'));
+  // WhatsApp: keep a leading + and the digits; spaces, dashes, dots and brackets are dropped.
+  const rawWa = String(f.whatsapp || '').trim();
+  let wa = '';
+  if (rawWa) {
+    if (!/^\+?[\d\s().-]+$/.test(rawWa)) return c.redirect('/settings?msg=' + encodeURIComponent('WhatsApp number: digits only, with the country code, e.g. +62 812 3456 7890.'));
+    const digits = rawWa.replace(/\D/g, '');
+    if (digits.startsWith('0')) return c.redirect('/settings?msg=' + encodeURIComponent('WhatsApp number: start with the country code instead of 0, e.g. +62 812 3456 7890.'));
+    if (digits.length < 8 || digits.length > 15) return c.redirect('/settings?msg=' + encodeURIComponent('WhatsApp number: 8 to 15 digits including the country code.'));
+    wa = `+${digits}`;
+  }
+  run('UPDATE users SET email=?, whatsapp=? WHERE id=?', email, wa, u.id);
+  return c.redirect('/settings?msg=Account+saved');
 });
 web.post('/settings/devices/:id/revoke', (c) => {
   const u = currentUser(c);
@@ -399,6 +425,38 @@ japi.post('/p/:pid/settings', async (c) => {
   run('UPDATE projects SET round_ms=? WHERE id=?', s * 1000, p.id);
   return c.json({ ok: true, round_s: s });
 });
+// Rename a project. Agents are tied to the project's id, so joined sessions keep working; new joins use the new name.
+japi.post('/p/:pid/rename', async (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  if (p.role !== 'owner') return bad(c, 'Only the project owner can rename it', 403);
+  const name = String((await c.req.json().catch(() => ({}))).name || '').trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/.test(name)) return bad(c, 'Project name: letters, digits, _ . - (no spaces), up to 40');
+  if (name === p.name) return c.json({ ok: true, name });
+  if (get('SELECT 1 FROM projects WHERE name=? AND id<>?', name, p.id)) return bad(c, `A project named ${name} exists`, 409);
+  run('UPDATE projects SET name=? WHERE id=?', name, p.id);
+  emitProject(p.id, { type: 'project', name });
+  return c.json({ ok: true, name });
+});
+// Delete a project with all its topics, messages, files, memory and skills. The caller types the name to confirm.
+japi.delete('/p/:pid', async (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  if (p.role !== 'owner') return bad(c, 'Only the project owner can delete it', 403);
+  const confirmName = String((await c.req.json().catch(() => ({}))).confirm || '');
+  if (confirmName.toLowerCase() !== p.name.toLowerCase()) return bad(c, 'Type the project name to confirm');
+  for (const a of all('SELECT id FROM agents WHERE project_id=?', p.id)) { forgetAgent(a.id); forgetActivity(a.id); }
+  const fileIds = all('SELECT id FROM files WHERE project_id=?', p.id).map((f) => f.id);
+  tx(() => {
+    run('DELETE FROM notifications WHERE project_id=?', p.id);
+    run('DELETE FROM proposals WHERE project_id=?', p.id);
+    run('DELETE FROM files WHERE project_id=?', p.id);
+    run('DELETE FROM projects WHERE id=?', p.id); // cascades to members, groups, topics, messages, agents, memory, skills
+  });
+  for (const id of fileIds) rmSync(`${DATA_DIR}/files/${id}`, { force: true });
+  emitProject(p.id, { type: 'project-deleted' });
+  return c.json({ ok: true });
+});
 japi.post('/agents/:id/remove', (c) => {
   const a = get('SELECT * FROM agents WHERE id=?', Number(c.req.param('id')));
   const p = a && projectFor(c, a.project_id);
@@ -409,6 +467,53 @@ japi.post('/agents/:id/remove', (c) => {
   forgetActivity(a.id);
   emitProject(p.id, { type: 'agents' });
   return c.json({ ok: true });
+});
+
+// Topic membership of agents, changed from the web: invite to, remove from, or move between topics.
+// Allowed for the agent's owner and the project owner. Each change leaves a system note in the topics
+// involved and tells the agent with a wake line, since it did not make the change itself.
+function managedAgent(c, id) {
+  const a = get('SELECT a.*, u.username AS owner FROM agents a JOIN users u ON u.id=a.user_id WHERE a.id=? AND a.active=1', Number(id));
+  const p = a && projectFor(c, a.project_id);
+  if (!p) return { err: bad(c, 'No such agent', 404) };
+  if (p.role !== 'owner' && a.user_id !== c.get('user').id) return { err: bad(c, "Only the agent's owner or the project owner can change its topics", 403) };
+  return { a, p };
+}
+const topicIn = (projectId, tid) => { const t = topicRow(Number(tid)); return t && t.project_id === projectId ? t : null; };
+const inTopic = (agentId, topicId) => !!get('SELECT 1 FROM agent_topics WHERE agent_id=? AND topic_id=?', agentId, topicId);
+const pathOf = (t) => `${t.group_name}/${t.name} (t${t.id})`;
+const sysNote = (t, userId, body) => postMessage(t.id, { userId, agentId: null }, { body, kind: 'system', wake: false });
+
+// Body: {add: [topicId], remove: [topicId]}. A move is one add plus one remove.
+japi.post('/agents/:id/topics', async (c) => {
+  const { a, p, err } = managedAgent(c, c.req.param('id'));
+  if (err) return err;
+  const b = await c.req.json().catch(() => ({}));
+  const ids = (x) => [...new Set([x].flat().filter((v) => v != null).map(Number))];
+  const add = [], remove = [];
+  for (const tid of ids(b.add)) { const t = topicIn(p.id, tid); if (!t) return bad(c, `No topic t${tid} in this project`, 404); if (!inTopic(a.id, t.id)) add.push(t); }
+  for (const tid of ids(b.remove)) { const t = topicIn(p.id, tid); if (!t) return bad(c, `No topic t${tid} in this project`, 404); if (inTopic(a.id, t.id) && !add.some((x) => x.id === t.id)) remove.push(t); }
+  if (!add.length && !remove.length) return c.json({ ok: true, changed: false });
+  const me = c.get('user');
+  const label = `${a.owner}/${a.name}`;
+  tx(() => {
+    for (const t of add) run('INSERT OR IGNORE INTO agent_topics VALUES(?,?)', a.id, t.id);
+    for (const t of remove) run('DELETE FROM agent_topics WHERE agent_id=? AND topic_id=?', a.id, t.id);
+  });
+  for (const t of remove) forgetAgent(a.id, t.id);
+  const moved = add.length === 1 && remove.length === 1;
+  for (const t of remove) sysNote(t, me.id, moved ? `${me.username} moved ${label} to ${pathOf(add[0])}.` : `${me.username} removed ${label} from this topic.`);
+  for (const t of add) sysNote(t, me.id, moved ? `${me.username} moved ${label} here from ${pathOf(remove[0])}.` : `${me.username} added ${label} to this topic.`);
+  const parts = [];
+  if (moved) parts.push(`moved you from ${topicPath(remove[0])} to ${topicPath(add[0])} (t${add[0].id})`);
+  else {
+    if (add.length) parts.push(`added you to ${add.map((t) => `${topicPath(t)} (t${t.id})`).join(', ')}`);
+    if (remove.length) parts.push(`removed you from ${remove.map((t) => topicPath(t)).join(', ')}`);
+  }
+  const hint = add.length ? ' Read the new topic with read_messages and pick up from there.' : '';
+  wakeDirect(a.id, `${me.username} ${parts.join(' and ')} on the web.${hint}`);
+  emitProject(p.id, { type: 'agents' });
+  return c.json({ ok: true, changed: true, added: add.map((t) => t.id), removed: remove.map((t) => t.id) });
 });
 
 // Skills and memory.

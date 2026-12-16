@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS skill_files(skill_id INTEGER REFERENCES skills(id) ON
 CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, project_id INTEGER, topic_id INTEGER, seq INTEGER, text TEXT, created INTEGER, seen INTEGER DEFAULT 0);
 `);
 
+// Columns added after the first release: added in place on existing databases.
+for (const [table, col, type] of [['users', 'email', "TEXT DEFAULT ''"], ['users', 'whatsapp', "TEXT DEFAULT ''"]]) {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+}
+
 export const all = (sql, ...p) => db.prepare(sql).all(...p);
 export const get = (sql, ...p) => db.prepare(sql).get(...p);
 export const run = (sql, ...p) => db.prepare(sql).run(...p);
