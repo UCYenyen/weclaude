@@ -1,7 +1,20 @@
 [hidden]{display:none!important}
-:root{--bg:#f8fafc;--panel:#ffffff;--side:#f1f5f9;--text:#0f172a;--muted:#5c6b80;--line:#e2e8f0;--accent:#4f46e5;--accent-hover:#4338ca;--on-accent:#ffffff;--accent-soft:#eef2ff;--agent:#0f766e;--ok:#047857;--warn:#b45309;--danger:#dc2626;--mention:#fef3c7;--focus:#a5b4fc;
+/* Catppuccin: Latte in light appearance, Mocha in dark (https://catppuccin.com/palette, MIT).
+   Text roles use the palette directly where it reaches 4.5:1. In Latte, green, yellow, peach and teal are too
+   light for text (2.3-3.3:1), so they fill dots and badges, and text uses the same hue deepened toward Latte Text. */
+:root{color-scheme:light;
+  --crust:#dce0e8;--bg:#e6e9ef;--panel:#eff1f5;--side:#e6e9ef;--surface:#ccd0da;--line:#ccd0da;
+  --text:#4c4f69;--muted:#5c5f77;--subtle:#6c6f85;
+  --accent:#8839ef;--accent-hover:#7d3dd7;--accent-text:#793ece;--on-accent:#eff1f5;--accent-soft:#e2d9f4;
+  --agent:#327081;--agent-fill:#179299;--ok:#46784a;--ok-fill:#40a02b;--warn:#93563f;--warn-fill:#df8e1d;--on-fill:#11111b;
+  --danger:#be1940;--mention:#ebdbc5;--focus:#7287fd;--shadow:0 8px 28px rgb(76 79 105/.18),0 2px 6px rgb(76 79 105/.10);
   font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:15px;color:var(--text);background:var(--bg)}
-@media (prefers-color-scheme:dark){:root{--bg:#0b1120;--panel:#111827;--side:#0d1424;--text:#e5e7eb;--muted:#94a3b8;--line:#1f2937;--accent:#818cf8;--accent-hover:#a5b4fc;--on-accent:#0b1120;--accent-soft:#1e1b4b;--agent:#5eead4;--ok:#34d399;--warn:#fbbf24;--danger:#f87171;--mention:#3f3410;--focus:#6366f1}}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;
+  --crust:#11111b;--bg:#181825;--panel:#1e1e2e;--side:#181825;--surface:#313244;--line:#313244;
+  --text:#cdd6f4;--muted:#a6adc8;--subtle:#9399b2;
+  --accent:#cba6f7;--accent-hover:#d4b6f8;--accent-text:#cba6f7;--on-accent:#11111b;--accent-soft:#3a344e;
+  --agent:#94e2d5;--agent-fill:#94e2d5;--ok:#a6e3a1;--ok-fill:#a6e3a1;--warn:#f9e2af;--warn-fill:#f9e2af;--on-fill:#11111b;
+  --danger:#f38ba8;--mention:#413d43;--focus:#b4befe;--shadow:0 10px 32px rgb(0 0 0/.45),0 2px 8px rgb(0 0 0/.3)}}
 *{box-sizing:border-box}body{margin:0}a{color:var(--accent)}code,pre{font-family:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;font-size:.88em}
 pre{background:var(--side);padding:.7em .9em;border-radius:8px;overflow:auto}code{background:var(--side);padding:.1em .3em;border-radius:4px}pre code{background:none;padding:0}
 button,.button{font:inherit;background:var(--accent);color:var(--on-accent);border:0;border-radius:8px;padding:.5em 1em;cursor:pointer;text-decoration:none;display:inline-block}
@@ -139,3 +152,97 @@ button.danger-btn{background:var(--danger);color:var(--on-accent)}button.danger-
 .form p.small{margin:-.3em 0 .8em}
 .agent-actions button,.topic-head button{white-space:nowrap}
 .group-actions{gap:.5em}.group-actions .link{color:var(--muted)}.group-actions .link:hover{color:var(--accent)}
+
+/* ===== Catppuccin + Material Symbols pass ===== */
+::selection{background:var(--accent-soft);color:var(--text)}
+html{accent-color:var(--accent);caret-color:var(--accent)}
+*{scrollbar-color:var(--surface) transparent;scrollbar-width:thin}
+a{color:var(--accent-text);text-underline-offset:.18em}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+input:focus,textarea:focus,select:focus{outline:3px solid var(--accent-soft);border-color:var(--accent)}
+button:hover{filter:none}
+button:not(.ghost):not(.link):not(.tab):not(.icon-btn):not(.act-head):not(.draft-x):not(.menu-item):not(.danger-btn):hover{background:var(--accent-hover)}
+button.ghost:hover,.button.ghost:hover{background:var(--surface);border-color:var(--surface)}
+button.link{color:var(--accent-text)}
+/* icons: one stroke family, sized from the text around them */
+.ic{width:1.25em;height:1.25em;fill:currentColor;flex:none;display:inline-block;vertical-align:-.25em}
+button .ic+*,button .ic+span{margin-left:.15em}
+button.small,button.ghost.small,.ghost.small{display:inline-flex;align-items:center;gap:.35em;min-height:32px;padding:.3em .75em}
+/* Fitts: every icon-only control is a real target (HIG accessibility.md > Mobility: 28x28 desktop, 44x44 touch) */
+.icon-btn{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border-radius:10px;background:none;color:var(--muted);font-size:1rem;position:relative;flex:none}
+.icon-btn:hover{background:var(--surface);color:var(--text)}
+.icon-btn.sm{width:28px;height:28px;border-radius:8px}.icon-btn.sm .ic{width:18px;height:18px}
+.icon-btn.bordered{border:1px solid var(--line);width:32px;height:32px}
+.icon-btn.danger{color:var(--danger)}.icon-btn.danger:hover{background:color-mix(in srgb,var(--danger) 14%,transparent);color:var(--danger)}
+.icon-btn[aria-expanded=true]{background:var(--surface);color:var(--text)}
+@media (pointer:coarse){.icon-btn,.icon-btn.sm,.icon-btn.bordered{width:44px;height:44px}button.small,.ghost.small{min-height:44px}.menu-item{min-height:44px}.topic{min-height:44px}}
+/* menus */
+.menu{position:fixed;z-index:30;min-width:220px;max-width:min(320px,calc(100vw - 16px));background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:4px;box-shadow:var(--shadow);animation:menu-in .14s cubic-bezier(.2,.8,.2,1)}
+.menu-item{display:flex;align-items:center;gap:10px;width:100%;min-height:36px;padding:6px 10px;background:none;color:var(--text);border-radius:8px;text-align:left;font-size:.92em}
+.menu-item .ic{width:20px;height:20px;color:var(--muted)}
+.menu-item:hover,.menu-item:focus-visible{background:var(--accent-soft);outline:none}.menu-item:hover .ic{color:var(--accent-text)}
+.menu-item.danger,.menu-item.danger .ic{color:var(--danger)}.menu-item.danger:hover{background:color-mix(in srgb,var(--danger) 12%,transparent)}
+.menu-sep{height:1px;background:var(--line);margin:4px 6px}
+@keyframes menu-in{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
+/* right pane: five tabs in one row, icon over label (were wrapping onto two rows at 290px) */
+.pane-head{align-items:center}
+.tabs{flex:1;flex-wrap:nowrap;gap:2px;padding:3px;background:var(--crust);border-radius:12px;margin-bottom:.9em}
+.tab{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 2px;border-radius:9px;color:var(--muted);font-size:12px;border:0;line-height:1.1}
+.tab .ic{width:20px;height:20px}.tab span{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.tab:hover{color:var(--text);background:transparent}
+.tab.active{background:var(--panel);color:var(--accent-text);border:0;box-shadow:0 1px 3px rgb(0 0 0/.12)}
+/* sidebar */
+.side-head .bell{opacity:1;color:var(--muted)}.side-head .bell.on{color:var(--accent-text)}
+.topic{padding:.4em .55em;min-height:34px;border-radius:8px}
+.topic.active{background:var(--accent-soft);color:var(--accent-text)}
+.group-name{align-items:center}.group-actions{gap:0}
+.group-actions .icon-btn{opacity:.75}.group:hover .group-actions .icon-btn,.group-actions .icon-btn:focus-visible{opacity:1}
+.agent-count{display:inline-flex;align-items:center;gap:2px;font-size:12px;color:var(--muted)}.agent-count .ic{width:14px;height:14px}
+.badge{background:var(--accent);color:var(--on-accent)}.badge.mention{background:var(--warn-fill);color:var(--on-fill)}
+.icon-btn .badge{top:2px;right:0}
+/* messages */
+.who.agent{color:var(--agent);display:inline-flex;align-items:center;gap:.25em}.who .ic{width:16px;height:16px}
+.msg-head{align-items:center}
+.msg .reply{margin-left:auto}
+.mention{background:var(--mention);color:var(--text)}
+.file{display:flex;align-items:center;gap:.35em;flex-wrap:wrap}.file .ic{width:16px;height:16px;color:var(--muted)}
+.card-decision{border-color:var(--line);border-left:1px solid var(--line);background:color-mix(in srgb,var(--ok-fill) 9%,var(--panel))}
+.card-request{border-color:var(--line);border-left:1px solid var(--line);background:color-mix(in srgb,var(--warn-fill) 11%,var(--panel))}
+.card-kind{color:var(--ok)}.card-request .card-kind{color:var(--warn)}
+.new-line{color:var(--accent-text);border-top-color:var(--accent)}
+/* agent activity */
+.act-spark .ic,.act-icon .ic{width:16px;height:16px}.act-chev .ic{width:18px;height:18px}
+.act-spark{color:var(--accent-text)}.activity.done .act-spark{color:var(--ok)}
+.act-spark.spin{animation:pulse 1.4s ease-in-out infinite}
+.act-icon{color:var(--muted)}
+/* composer */
+.composer .row{align-items:flex-end}
+.send{display:inline-flex;align-items:center;gap:.4em;min-height:40px}
+.send .ic{width:18px;height:18px}
+.attach.icon-btn{width:40px;height:40px}
+.draft-x{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;line-height:1}.draft-x .ic{width:14px;height:14px}
+.draft-file .ic{width:22px;height:22px;color:var(--muted)}
+/* members pane */
+.agent-row{padding:.5em .5em .55em}.agent-row .row.between{gap:.4em}
+.agent-name{display:inline-flex;align-items:center;gap:.35em;min-width:0;font-weight:550}
+.grip{display:inline-flex;color:var(--subtle)}.grip .ic{width:16px;height:16px}
+.chip{font-size:12px;padding:.1em .55em;color:var(--muted);border-color:var(--line);background:var(--panel)}
+.chip.here{border-color:var(--accent);color:var(--accent-text);background:var(--accent-soft)}
+.dot{width:.62em;height:.62em}.dot.thinking{background:var(--warn-fill)}.dot.idle{background:var(--ok-fill)}.dot.offline{border-color:var(--subtle)}
+.approval{color:var(--warn)}
+.member.faded{opacity:.62}
+.topic.drop-over{background:var(--accent-soft);outline-color:var(--accent)}
+/* modals and toast */
+.modal{border:1px solid var(--line);box-shadow:var(--shadow);border-radius:16px}
+.modal-head{align-items:center}
+.modal-back{background:rgb(17 17 27/.45)}
+.toast{background:var(--text);color:var(--panel);box-shadow:var(--shadow)}
+button.danger-btn{background:var(--danger);color:var(--on-accent)}button.danger-btn:hover{background:var(--danger);filter:brightness(1.08)}
+.card{border-color:var(--line)}
+@media (max-width:600px){.send-label{display:none}.send{padding:.55em .75em}}
+@media (prefers-reduced-motion:reduce){.menu{animation:none}.act-spark.spin{animation:none}}
+.drawer-close{display:none}
+@media (max-width:900px){.drawer-close{display:inline-flex}}
+.layout{grid-template-columns:248px 1fr 312px}
+@media (max-width:900px){.layout{grid-template-columns:1fr}}
+button.small,.ghost.small,.send,.tab span{white-space:nowrap}

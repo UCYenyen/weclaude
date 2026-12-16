@@ -1,4 +1,5 @@
 // weclaude chat page: topics on the left, messages in the middle, members, skills and memory on the right.
+import { ICON_PATHS } from './icons.js';
 const PID = document.body.dataset.project;
 const ME = document.body.dataset.me;
 const root = document.getElementById('root');
@@ -22,6 +23,50 @@ const h = (tag, attrs = {}, ...kids) => {
   for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
   return el;
 };
+// Material Symbols Rounded, drawn inline. A decorative icon is hidden from screen readers; an icon-only
+// button gets its name from aria-label (title alone is not a reliable accessible name).
+const SVGNS = 'http://www.w3.org/2000/svg';
+function icon(name, label) {
+  const s = document.createElementNS(SVGNS, 'svg');
+  s.setAttribute('viewBox', '0 -960 960 960');
+  s.setAttribute('class', `ic ic-${name}`);
+  if (label) { s.setAttribute('role', 'img'); s.setAttribute('aria-label', label); } else s.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(SVGNS, 'path');
+  path.setAttribute('d', ICON_PATHS[name] || ICON_PATHS.circle);
+  s.append(path);
+  return s;
+}
+const iconBtn = (name, label, onclick, cls = '') => h('button', { class: `icon-btn ${cls}`, type: 'button', 'aria-label': label, title: label, onclick }, icon(name));
+
+// A small menu anchored to a button: keeps rarely used and destructive actions one tap away instead of
+// spread as equal-weight buttons (Hick's law), and away from the frequent ones (Fitts's law).
+let openMenu = null, menuAnchor = null;
+function closeMenu() { if (!openMenu) return; openMenu.remove(); openMenu = null; menuAnchor?.setAttribute('aria-expanded', 'false'); }
+function showMenu(anchor, items) {
+  if (openMenu && menuAnchor === anchor) { closeMenu(); return; }
+  closeMenu();
+  const list = items.filter(Boolean);
+  const m = h('div', { class: 'menu', role: 'menu' }, list.map((it) => it === '-' ? h('div', { class: 'menu-sep', role: 'separator' })
+    : h('button', { class: `menu-item ${it.danger ? 'danger' : ''}`, role: 'menuitem', type: 'button', onclick: () => { closeMenu(); guard(it.run)(); } }, icon(it.icon), h('span', {}, it.label))));
+  document.body.append(m);
+  const r = anchor.getBoundingClientRect();
+  const left = Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8));
+  const top = r.bottom + 4 + m.offsetHeight > innerHeight - 8 ? Math.max(8, r.top - m.offsetHeight - 4) : r.bottom + 4;
+  Object.assign(m.style, { left: `${left}px`, top: `${top}px` });
+  openMenu = m; menuAnchor = anchor;
+  anchor.setAttribute('aria-expanded', 'true');
+  m.querySelector('button')?.focus();
+  m.addEventListener('keydown', (e) => {
+    const bs = [...m.querySelectorAll('button')], i = bs.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); bs[(i + 1) % bs.length].focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); bs[(i - 1 + bs.length) % bs.length].focus(); }
+    else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closeMenu(); anchor.focus(); }
+  });
+}
+const menuBtn = (label, items, cls = '') => { const b = iconBtn('more_vert', label, () => showMenu(b, items()), cls); b.setAttribute('aria-haspopup', 'menu'); b.setAttribute('aria-expanded', 'false'); return b; };
+document.addEventListener('pointerdown', (e) => { if (openMenu && !openMenu.contains(e.target) && !menuAnchor?.contains(e.target)) closeMenu(); }, true);
+addEventListener('resize', closeMenu);
+
 async function call(method, url, body, isForm) {
   const res = await fetch(`/web/api${url}`, { method, headers: body && !isForm ? { 'content-type': 'application/json' } : {}, body: isForm ? body : body ? JSON.stringify(body) : undefined });
   if (res.status === 401) { location.href = `/login?next=${encodeURIComponent(location.pathname)}`; throw new Error('signed out'); }
@@ -39,7 +84,7 @@ const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { if (
 function modal(title, body, actions = []) {
   const close = () => back.remove();
   const back = h('div', { class: 'modal-back', onclick: (e) => { if (e.target === back) close(); } },
-    h('div', { class: 'modal' }, h('div', { class: 'modal-head' }, h('b', {}, title), h('button', { class: 'link', onclick: close }, '✕')), body,
+    h('div', { class: 'modal' }, h('div', { class: 'modal-head' }, h('b', {}, title), iconBtn('close', 'Close', close)), body,
       actions.length ? h('div', { class: 'row end' }, ...actions.map(([label, fn, cls]) => h('button', { class: cls || '', onclick: guard(async () => { if ((await fn()) !== false) close(); }) }, label))) : null));
   document.body.append(back);
   back.querySelector('input,textarea')?.focus();
@@ -74,6 +119,20 @@ async function addAgent(a, to) {
 async function removeAgent(a, from) {
   await setAgentTopics(a, { remove: [from] });
   toast(`Removed ${agentLabel(a)} from ${tName(from)}`);
+}
+
+// Everything you can do with one agent, in one menu: the open topic first, then its topics, then removal.
+function agentMenu(a) {
+  const here = topicById(topicId), inHere = a.topics.includes(topicId);
+  const others = a.topics.filter((id) => id !== topicId && topicById(id));
+  return [
+    here && !inHere ? { icon: 'group_add', label: `Add to #${here.name}`, run: () => addAgent(a, topicId) } : null,
+    here && !inHere && others.length ? { icon: 'swap_horiz', label: others.length === 1 ? `Move here from #${topicById(others[0]).name}` : `Move to #${here.name}…`, run: () => (others.length === 1 ? moveAgent(a, others[0], topicId) : dropAgentOnTopic(a.id, topicId)) } : null,
+    here && inHere ? { icon: 'close', label: `Remove from #${here.name}`, run: () => removeAgent(a, topicId) } : null,
+    { icon: 'tag', label: 'Choose topics…', run: () => agentTopicsModal(a) },
+    '-',
+    { icon: 'person_remove', label: 'Remove from project', danger: true, run: async () => { if (confirm(`Remove ${a.owner}/${a.name} from the project?`)) { await call('POST', `/agents/${a.id}/remove`); await load(); } } },
+  ];
 }
 
 // Dropped an agent on a topic: ask whether to move it here or add it here.
@@ -153,10 +212,10 @@ function ensureLayout() {
   els.main = h('section', { class: 'main' });
   els.pane = h('aside', { class: 'pane' });
   els.mobileTitle = h('div', { class: 'mobile-title' });
-  els.mobileBell = h('button', { class: 'icon-btn', title: 'Notifications', onclick: showNotifications });
+  els.mobileBell = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Notifications', title: 'Notifications', onclick: showNotifications });
   els.mobilebar = h('header', { class: 'mobilebar' },
-    h('button', { class: 'icon-btn', title: 'Topics', onclick: () => setDrawer('nav') }, '☰'), els.mobileTitle, els.mobileBell,
-    h('button', { class: 'icon-btn', title: 'Members', onclick: () => setDrawer('pane') }, '👥'));
+    iconBtn('menu', 'Topics', () => setDrawer('nav')), els.mobileTitle, els.mobileBell,
+    iconBtn('group', 'Members, files and project', () => setDrawer('pane')));
   els.layout = h('div', { class: 'layout' }, els.sidebar, els.main, els.pane, h('div', { class: 'scrim', onclick: () => setDrawer(null) }));
   root.replaceChildren(els.mobilebar, els.layout);
 }
@@ -171,7 +230,8 @@ function renderChrome() {
   const t = topicById(topicId);
   els.mobileTitle.replaceChildren(h('div', { class: 'muted small' }, state.project.name), h('b', {}, t ? `# ${t.name}` : ''));
   const n = (state.notifications || []).length;
-  els.mobileBell.replaceChildren('🔔', n ? h('span', { class: 'badge' }, n) : '');
+  els.mobileBell.replaceChildren(icon('notifications'), n ? h('span', { class: 'badge' }, n) : '');
+  els.mobileBell.setAttribute('aria-label', n ? `Notifications, ${n} new` : 'Notifications');
   els.mobileBell.classList.toggle('on', !!n);
   let title = `${state.project.name} · weclaude`;
   const totalUnread = state.groups.reduce((s, g) => s + g.topics.reduce((m, x) => m + (x.id === topicId ? 0 : x.unread), 0), 0);
@@ -183,11 +243,11 @@ function sidebar() {
   const notes = state.notifications || [];
   return [
     h('div', { class: 'side-head' }, h('a', { href: '/', class: 'brand' }, 'weclaude'), h('div', { class: 'project-name' }, state.project.name),
-      h('button', { class: `bell ${notes.length ? 'on' : ''}`, title: 'Notifications', onclick: showNotifications }, '🔔', notes.length ? h('span', { class: 'badge' }, notes.length) : null)),
+      h('button', { class: `icon-btn bell ${notes.length ? 'on' : ''}`, type: 'button', title: 'Notifications', 'aria-label': notes.length ? `Notifications, ${notes.length} new` : 'Notifications', onclick: showNotifications }, icon('notifications'), notes.length ? h('span', { class: 'badge' }, notes.length) : null)),
     h('nav', { class: 'topics' }, state.groups.map((g) => h('div', { class: 'group' },
       h('div', { class: 'group-name' }, h('span', {}, g.name), h('span', { class: 'row group-actions' },
-        isOwner() ? h('button', { class: 'link small', title: 'Rename or delete this group', 'aria-label': `Edit group ${g.name}`, onclick: () => editGroup(g) }, '✎') : null,
-        h('button', { class: 'link small', title: 'New topic', onclick: guard(async () => { const n = await ask(`New topic in ${g.name}`, 'Topic name'); if (n) { const r = await call('POST', `/g/${g.id}/topics`, { name: n }); await load(); await openTopic(r.id); } }) }, '+'))),
+        isOwner() ? iconBtn('edit', `Rename or delete group ${g.name}`, () => editGroup(g), 'sm') : null,
+        h('button', { class: 'icon-btn sm', type: 'button', title: `New topic in ${g.name}`, 'aria-label': `New topic in ${g.name}`, onclick: guard(async () => { const n = await ask(`New topic in ${g.name}`, 'Topic name'); if (n) { const r = await call('POST', `/g/${g.id}/topics`, { name: n }); await load(); await openTopic(r.id); } }) }, icon('add')))),
       g.topics.map((t) => {
         const n = state.agents.filter((a) => a.topics.includes(t.id)).length;
         return h('a', { class: `topic ${t.id === topicId ? 'active' : ''} ${t.unread && t.id !== topicId ? 'unread' : ''}`, href: `#t=${t.id}`, onclick: (e) => { e.preventDefault(); setDrawer(null); guard(openTopic)(t.id); },
@@ -196,10 +256,10 @@ function sidebar() {
           ondragleave: (e) => e.currentTarget.classList.remove('drop-over'),
           ondrop: (e) => { e.preventDefault(); e.currentTarget.classList.remove('drop-over'); const id = Number(e.dataTransfer.getData('application/x-weclaude-agent')); if (id) dropAgentOnTopic(id, t.id); } },
           h('span', {}, `# ${t.name}`),
-          h('span', { class: 'row topic-badges' }, n ? h('span', { class: 'agent-count', title: `${n} agent${n === 1 ? '' : 's'} in this topic` }, `🤖${n}`) : null,
+          h('span', { class: 'row topic-badges' }, n ? h('span', { class: 'agent-count', title: `${n} agent${n === 1 ? '' : 's'} in this topic`, 'aria-label': `${n} agent${n === 1 ? '' : 's'}` }, icon('smart_toy'), String(n)) : null,
             t.id !== topicId && t.mentions ? h('span', { class: 'badge mention' }, `@${t.mentions}`) : t.id !== topicId && t.unread ? h('span', { class: 'badge' }, t.unread) : null));
       })))),
-    h('button', { class: 'ghost small', onclick: guard(async () => { const g = await ask('New group', 'Group name (for example Backend)'); if (!g) return; const t = await ask(`First topic in ${g}`, 'Topic name', 'General'); const r = await call('POST', `/p/${PID}/groups`, { name: g, topic: t || null }); await load(); if (r.topic) await openTopic(r.topic); }) }, '+ New group'),
+    h('button', { class: 'ghost small', onclick: guard(async () => { const g = await ask('New group', 'Group name (for example Backend)'); if (!g) return; const t = await ask(`First topic in ${g}`, 'Topic name', 'General'); const r = await call('POST', `/p/${PID}/groups`, { name: g, topic: t || null }); await load(); if (r.topic) await openTopic(r.topic); }) }, icon('add'), 'New group'),
     h('div', { class: 'side-foot muted' }, h('a', { href: '/settings' }, ME)),
   ];
 }
@@ -242,11 +302,10 @@ function renderHead() {
     h('div', { class: 'topic-head' },
       h('div', { class: 'topic-title' }, h('div', { class: 'crumb muted' }, `${state.project.name} / ${t.group}`), h('h2', {}, `# ${t.name}`)),
       h('div', { class: 'row wrap' },
-        h('button', { class: 'ghost small', title: 'Agents in this topic, and invite more', onclick: guard(topicAgentsModal) }, `🤖 Agents (${state.agents.filter((a) => a.topics.includes(topicId)).length})`),
-        h('button', { class: 'ghost small', onclick: editSummary }, summary ? 'Summary' : 'Add summary'),
-        h('button', { class: 'ghost small', onclick: guard(search) }, 'Search'),
-        isOwner() ? h('button', { class: 'ghost small', onclick: guard(renameTopic) }, 'Rename') : null,
-        isOwner() ? h('button', { class: 'ghost small danger', onclick: guard(deleteTopic) }, 'Delete') : null)),
+        h('button', { class: 'ghost small', type: 'button', title: 'Agents in this topic, and invite more', onclick: guard(topicAgentsModal) }, icon('smart_toy'), `Agents ${state.agents.filter((a) => a.topics.includes(topicId)).length}`),
+        h('button', { class: 'ghost small', type: 'button', onclick: editSummary }, icon('description'), summary ? 'Summary' : 'Add summary'),
+        iconBtn('search', 'Search this topic', guard(search), 'bordered'),
+        isOwner() ? menuBtn('More topic actions', () => [{ icon: 'edit', label: 'Rename topic', run: renameTopic }, '-', { icon: 'delete', label: 'Delete topic', danger: true, run: deleteTopic }], 'bordered') : null)),
     summary ? h('details', { class: 'summary' }, h('summary', {}, 'Topic summary'), h('div', { class: 'prose', html: topicInfo.topic.summary_html })) : '');
 }
 function appendMessages(list) {
@@ -267,10 +326,10 @@ function messageEl(m) {
   } else if (m.kind === 'system') body = h('div', { class: 'muted small' }, m.body);
   else body = h('div', {}, m.file ? fileEl(m.file, m.author) : null, m.body ? h('div', { class: 'prose', html: m.html }) : null);
   return h('div', { class: cls, id: `m${m.seq}` },
-    h('div', { class: 'msg-head' }, h('span', { class: `who ${m.agent ? 'agent' : ''}` }, m.agent ? '🤖 ' : '', m.author),
+    h('div', { class: 'msg-head' }, h('span', { class: `who ${m.agent ? 'agent' : ''}` }, m.agent ? icon('smart_toy', 'Agent') : null, m.author),
       m.reply_to ? h('a', { class: 'muted small', href: '#', onclick: (e) => { e.preventDefault(); jumpTo(m.reply_to); } }, `↳ #${m.reply_to}`) : null,
       h('span', { class: 'muted small' }, `#${m.seq} · ${fmtTime(m.created)}`),
-      h('button', { class: 'link small reply', onclick: () => setReply(m.seq) }, 'Reply')),
+      iconBtn('reply', `Reply to #${m.seq}`, () => setReply(m.seq), 'sm reply')),
     body);
 }
 
@@ -285,10 +344,10 @@ const deleteFile = (f) => guard(async () => {
 });
 function fileEl(f, author) {
   const canView = INLINE_RE.test(f.name || '');
-  const meta = h('div', { class: 'file' }, '📎 ', h('a', { href: `/api/files/${f.id}` }, f.name),
+  const meta = h('div', { class: 'file' }, icon('attach_file'), h('a', { href: `/api/files/${f.id}` }, f.name),
     canView ? [' · ', h('a', { href: `/api/files/${f.id}?inline=1`, target: '_blank', rel: 'noopener' }, 'View')] : null,
     h('span', { class: 'muted small' }, ` ${fmtSize(f.size || 0)} · f${f.id}`),
-    canDeleteFile(author) ? [' · ', h('button', { class: 'link small danger', title: 'Delete file', onclick: deleteFile(f) }, 'Delete')] : null);
+    canDeleteFile(author) ? iconBtn('delete', `Delete ${f.name}`, deleteFile(f), 'sm danger') : null);
   if (!IMAGE_RE.test(f.name || '')) return meta;
   const src = `/api/files/${f.id}?inline=1`;
   return h('div', {}, h('a', { href: src, target: '_blank', rel: 'noopener', class: 'thumb-link' }, h('img', { class: 'msg-image', src, alt: f.name, loading: 'lazy', onload: () => scrollToBottom(), onerror: (e) => e.target.closest('.thumb-link')?.remove() })), meta);
@@ -297,7 +356,7 @@ function fileEl(f, author) {
 // ---------- agent activity ----------
 // One block per agent working for this topic, like Claude's tool-call steps: the current step shimmers in the
 // header while the agent works, and the block folds open to every step. Folding is remembered per agent.
-const ACT_ICON = { edit: '✎', read: '📄', search: '🔍', run: '⌘', web: '🌐', agent: '🤖', plan: '☑', chat: '💬', tool: '🔧', other: '•' };
+const ACT_ICON = { edit: 'edit', read: 'description', search: 'search', run: 'terminal', web: 'language', agent: 'smart_toy', plan: 'checklist', chat: 'chat', tool: 'build', other: 'circle' };
 const ACT_VERB_ING = { Edit: 'Editing', Write: 'Writing', Read: 'Reading', Find: 'Finding', Search: 'Searching', Run: 'Running', Fetch: 'Fetching', 'Search the web': 'Searching the web', Agent: 'Running agent', Workflow: 'Running workflow', 'Update todos': 'Updating todos', 'Update steps': 'Updating steps', Skill: 'Using skill' };
 const DONE_SHOW_MS = 10 * 60 * 1000;
 const foldKey = (a) => `weclaude.fold.${a.id}`;
@@ -324,16 +383,16 @@ function activityEl(a) {
     : `Worked for ${fmtDur((act.end || Date.now()) - act.start)}`;
   const count = act.count ? `${act.count} step${act.count === 1 ? '' : 's'}` : '';
   const head = h('button', { class: 'act-head', 'aria-expanded': open ? 'true' : 'false', onclick: () => { localStorage.setItem(foldKey(a), open ? '0' : '1'); renderActivity(); } },
-    h('span', { class: `act-spark ${running ? 'spin' : ''}` }, running ? '✻' : '✓'),
+    h('span', { class: `act-spark ${running ? 'spin' : ''}` }, icon(running ? 'smart_toy' : 'check')),
     h('span', { class: 'act-who' }, `${a.owner}/${a.name}`),
     h('span', { class: `act-label ${running && !a.approval ? 'shimmer' : ''} ${a.approval ? 'warn' : ''}` }, label),
     h('span', { class: 'act-meta muted small' }, [running ? h('span', { 'data-since': act.start }, fmtDur(Date.now() - act.start)) : null, count].filter(Boolean).flatMap((x, i) => i ? [' · ', x] : [x])),
-    h('span', { class: 'act-chev' }, open ? '▾' : '▸'));
+    h('span', { class: 'act-chev' }, icon(open ? 'expand_more' : 'chevron_right')));
   const steps = open ? h('ol', { class: 'act-steps' },
     act.count > act.steps.length ? h('li', { class: 'muted small' }, `… ${act.count - act.steps.length} earlier steps`) : null,
     act.steps.map((st, i) => {
       const cur = running && i === act.steps.length - 1;
-      return h('li', { class: `act-step ${st.kind} ${cur ? 'current' : ''}` }, h('span', { class: 'act-icon' }, ACT_ICON[st.kind] || '•'),
+      return h('li', { class: `act-step ${st.kind} ${cur ? 'current' : ''}` }, h('span', { class: 'act-icon' }, icon(ACT_ICON[st.kind] || 'circle')),
         h('span', { class: 'act-step-text' }, h('b', {}, st.verb), st.target ? h('code', {}, st.target) : null, st.detail ? h('span', { class: 'muted small' }, st.detail) : null));
     }),
     !act.steps.length ? h('li', { class: 'muted small' }, running ? 'No tool calls yet.' : 'No tool calls.') : null) : null;
@@ -367,8 +426,8 @@ function composer() {
   const renderTray = () => {
     tray.hidden = !drafts.length;
     tray.replaceChildren(...drafts.map((d, i) => h('div', { class: 'draft', title: `${d.file.name} · ${fmtSize(d.file.size)}` },
-      d.url ? h('img', { src: d.url, alt: d.file.name }) : h('div', { class: 'draft-file' }, '📎', h('span', {}, d.file.name)),
-      h('button', { class: 'draft-x', title: 'Remove', onclick: () => { if (d.url) URL.revokeObjectURL(d.url); drafts.splice(i, 1); renderTray(); } }, '✕'))));
+      d.url ? h('img', { src: d.url, alt: d.file.name }) : h('div', { class: 'draft-file' }, icon('attach_file'), h('span', {}, d.file.name)),
+      h('button', { class: 'draft-x', type: 'button', title: `Remove ${d.file.name}`, 'aria-label': `Remove ${d.file.name}`, onclick: () => { if (d.url) URL.revokeObjectURL(d.url); drafts.splice(i, 1); renderTray(); } }, icon('close')))));
   };
   const addFiles = (list) => {
     for (const f of list) {
@@ -408,9 +467,9 @@ function composer() {
   });
   const file = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => { addFiles([...file.files]); file.value = ''; } });
   els.replyBar = h('div', { class: 'replying muted small', hidden: true });
-  const sendBtn = h('button', { class: 'send', onclick: send }, 'Send');
+  const sendBtn = h('button', { class: 'send', type: 'button', 'aria-label': 'Send', onclick: send }, icon('send'), h('span', { class: 'send-label' }, 'Send'));
   const box = h('div', { class: 'composer' }, els.replyBar, tray,
-    h('div', { class: 'row' }, h('button', { class: 'ghost attach', title: 'Attach files (they are sent with your message)', onclick: () => file.click() }, '📎'), file, ta, sendBtn));
+    h('div', { class: 'row' }, h('button', { class: 'icon-btn attach bordered', type: 'button', title: 'Attach files (they are sent with your message)', 'aria-label': 'Attach files', onclick: () => file.click() }, icon('attach_file')), file, ta, sendBtn));
   // Dropping files anywhere on the conversation adds them to the draft.
   els.main.ondragover = (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); els.main.classList.add('dropping'); } };
   els.main.ondragleave = (e) => { if (e.target === els.main || !els.main.contains(e.relatedTarget)) els.main.classList.remove('dropping'); };
@@ -421,7 +480,7 @@ function composer() {
 
 const stateDot = (s) => h('span', { class: `dot ${s}`, title: s });
 function side() {
-  const tabs = [['members', 'Members'], ['files', 'Files'], ['skills', 'Skills'], ['memory', 'Memory'], ['settings', 'Project']];
+  const tabs = [['members', 'Members', 'group'], ['files', 'Files', 'inventory_2'], ['skills', 'Skills', 'extension'], ['memory', 'Memory', 'psychology'], ['settings', 'Project', 'tune']];
   let body;
   if (pane === 'members') {
     const inTopic = (a) => a.topics.includes(topicId);
@@ -431,21 +490,15 @@ function side() {
       state.agents.length ? state.agents.map((a) => h('div', { class: `member agent-row ${inTopic(a) ? '' : 'faded'} ${canManage(a) ? 'draggable' : ''}`, draggable: canManage(a) ? 'true' : null,
         ondragstart: canManage(a) ? (e) => { e.dataTransfer.setData('application/x-weclaude-agent', String(a.id)); e.dataTransfer.effectAllowed = 'move'; document.body.classList.add('dragging-agent'); } : null,
         ondragend: () => document.body.classList.remove('dragging-agent') },
-        h('div', { class: 'row between' }, h('span', {}, canManage(a) ? h('span', { class: 'grip', title: 'Drag onto a topic' }, '⠿ ') : null, stateDot(a.state), ` ${a.owner}/${a.name}`), canManage(a) ? h('button', { class: 'link small danger', title: 'Remove from project', onclick: guard(async () => { if (confirm(`Remove ${a.owner}/${a.name} from the project?`)) { await call('POST', `/agents/${a.id}/remove`); await load(); } }) }, '✕') : null),
+        h('div', { class: 'row between' }, h('span', { class: 'agent-name' }, canManage(a) ? h('span', { class: 'grip', title: 'Drag onto a topic' }, icon('drag_indicator')) : null, stateDot(a.state), ` ${a.owner}/${a.name}`), canManage(a) ? menuBtn(`Actions for ${a.owner}/${a.name}`, () => agentMenu(a), 'sm') : null),
         h('div', { class: 'muted small' }, `${a.state}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}${inTopic(a) ? '' : ' · not in this topic'}`),
         h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('a', { class: `chip ${t.id === topicId ? 'here' : ''}`, href: `#t=${t.id}`, title: `${t.group} / ${t.name}`, onclick: (e) => { e.preventDefault(); setDrawer(null); guard(openTopic)(t.id); } }, `#${t.name}`))),
-        canManage(a) && topicId ? h('div', { class: 'row agent-actions' },
-          inTopic(a)
-            ? h('button', { class: 'link small', title: 'Stop waking it for this topic', onclick: guard(() => removeAgent(a, topicId)) }, 'Remove from topic')
-            : h('button', { class: 'link small', title: 'Add it to the open topic', onclick: guard(() => addAgent(a, topicId)) }, '+ Add here'),
-          !inTopic(a) && a.topics.length === 1 && topicById(a.topics[0]) ? h('button', { class: 'link small', title: `Leave #${topicById(a.topics[0]).name} and join this topic`, onclick: guard(() => moveAgent(a, a.topics[0], topicId)) }, 'Move here') : null,
-          h('button', { class: 'link small', title: 'Pick its topics', onclick: () => agentTopicsModal(a) }, 'Topics…')) : null,
         a.approval ? h('div', { class: 'approval small' }, `Waiting for approval: ${a.approval}`) : null,
         a.state === 'thinking' && !a.approval ? h('div', { class: 'small act-now shimmer' }, a.activity?.steps?.length && Date.now() - a.activity.steps.at(-1).at < 90000 ? `${stepText(a.activity.steps.at(-1), true)}…` : 'Thinking…') : null,
         a.task ? h('div', { class: 'task small' }, a.task) : null)) : h('p', { class: 'muted small' }, 'No agents yet. Run /weclaude:join ', state.project.name, ' in Claude Code.'),
       h('h4', {}, 'People'), state.people.map((p) => h('div', { class: 'member row between' }, h('span', {}, `@${p.username}`, p.role === 'owner' ? h('span', { class: 'muted small' }, ' owner') : null),
-        isOwner() && p.role !== 'owner' ? h('button', { class: 'link small danger', onclick: guard(async () => { if (confirm(`Remove ${p.username} from the project?`)) { await call('DELETE', `/p/${PID}/members/${encodeURIComponent(p.username)}`); await load(); } }) }, '✕') : null)),
-      isOwner() ? h('button', { class: 'ghost small', onclick: guard(async () => { const u = await ask('Add a person', 'Their weclaude username'); if (u) { await call('POST', `/p/${PID}/members`, { username: u }); await load(); } }) }, '+ Add person') : null);
+        isOwner() && p.role !== 'owner' ? iconBtn('person_remove', `Remove ${p.username} from the project`, guard(async () => { if (confirm(`Remove ${p.username} from the project?`)) { await call('DELETE', `/p/${PID}/members/${encodeURIComponent(p.username)}`); await load(); } }), 'sm danger') : null)),
+      isOwner() ? h('button', { class: 'ghost small', onclick: guard(async () => { const u = await ask('Add a person', 'Their weclaude username'); if (u) { await call('POST', `/p/${PID}/members`, { username: u }); await load(); } }) }, icon('person_add'), 'Add person') : null);
   } else if (pane === 'files') {
     const allFiles = state.files || [];
     const here = allFiles.filter((f) => f.topic_id === topicId);
@@ -460,7 +513,7 @@ function side() {
         h('div', { class: 'file-info' },
           h('div', { class: 'row between' },
             h('div', { class: 'file-name' }, h('a', { href: `/api/files/${f.id}` }, f.name)),
-            canDeleteFile(f.author) ? h('button', { class: 'link small danger', title: 'Delete file', onclick: deleteFile(f) }, '✕') : null),
+            canDeleteFile(f.author) ? iconBtn('delete', `Delete ${f.name}`, deleteFile(f), 'sm danger') : null),
           h('div', { class: 'muted small' },
             `${fmtSize(f.size || 0)} · f${f.id}`,
             canView ? [' · ', h('a', { href: `/api/files/${f.id}?inline=1`, target: '_blank', rel: 'noopener' }, 'View')] : null,
@@ -474,7 +527,7 @@ function side() {
   } else if (pane === 'skills') {
     body = h('div', {}, h('p', { class: 'muted small' }, 'Instructions every agent in the project reads before work they cover.'),
       state.skills.map((s) => h('div', { class: 'member clickable', onclick: guard(() => editSkill(s.name)) }, h('b', {}, s.name), h('div', { class: 'muted small' }, s.description))),
-      h('button', { class: 'ghost small', onclick: guard(() => editSkill(null)) }, '+ New skill'));
+      h('button', { class: 'ghost small', type: 'button', onclick: guard(() => editSkill(null)) }, icon('add'), 'New skill'));
   } else if (pane === 'memory') {
     body = h('div', {}, h('p', { class: 'muted small' }, 'Entries agents wrote: decisions, sources, traps and conventions.'),
       state.memory.length ? state.memory.map((m) => h('div', { class: 'member clickable', onclick: guard(() => showMemory(m.name)) }, h('b', {}, m.name), h('div', { class: 'muted small' }, m.description))) : h('p', { class: 'muted small' }, 'None yet.'));
@@ -495,8 +548,8 @@ function side() {
         h('p', { class: 'muted small' }, 'Deleting removes every topic, message, file, memory entry, skill and agent of this project. It cannot be undone.'),
         h('button', { class: 'ghost small danger', onclick: deleteProject }, 'Delete project')) : null);
   }
-  return [h('div', { class: 'pane-head' }, h('div', { class: 'tabs' }, tabs.map(([k, label]) => h('button', { class: `tab ${pane === k ? 'active' : ''}`, onclick: () => { pane = k; localStorage.setItem('weclaude.pane', k); els.pane.replaceChildren(...side()); } }, label))),
-    h('button', { class: 'icon-btn drawer-close', title: 'Close', onclick: () => setDrawer(null) }, '✕')), body];
+  return [h('div', { class: 'pane-head' }, h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([k, label, ic]) => h('button', { class: `tab ${pane === k ? 'active' : ''}`, type: 'button', role: 'tab', 'aria-selected': pane === k ? 'true' : 'false', onclick: () => { pane = k; localStorage.setItem('weclaude.pane', k); els.pane.replaceChildren(...side()); } }, icon(ic), h('span', {}, label)))),
+    iconBtn('close', 'Close', () => setDrawer(null), 'drawer-close')), body];
 }
 
 // ---------- project ----------

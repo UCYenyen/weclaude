@@ -38,7 +38,7 @@ export function renderMarkdown(src) {
 }
 
 // ---------- pages ----------
-const page = (title, body, user) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f8fafc">
+const page = (title, body, user) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#eff1f5" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1e2e" media="(prefers-color-scheme: dark)">
 <title>${esc(title)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"></head>
 <body class="page"><header class="top"><a class="brand" href="/">weclaude</a>${user ? `<nav><a href="/settings">${esc(user.username)}</a><form method="post" action="/logout"><button class="link">Sign out</button></form></nav>` : ''}</header>
 <main class="narrow">${body}</main></body></html>`;
@@ -130,7 +130,7 @@ web.get('/p/:name', (c) => {
   if (!u) return needLogin(c);
   const p = get('SELECT * FROM projects WHERE name=?', c.req.param('name'));
   if (!p || !isMember(p.id, u.id)) return c.html(page('Not found', '<h1>No such project</h1><p>It does not exist, or you are not a member. <a href="/">Back</a></p>', u), 404);
-  return c.html(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f8fafc">
+  return c.html(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#eff1f5" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1e2e" media="(prefers-color-scheme: dark)">
 <title>${esc(p.name)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"></head>
 <body class="app" data-project="${p.id}" data-me="${esc(u.username)}"><div id="root"><p class="muted" style="padding:2rem">Loading…</p></div>
 <script src="/static/app.js?v=${V}" type="module"></script></body></html>`);
