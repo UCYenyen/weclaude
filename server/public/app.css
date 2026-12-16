@@ -706,3 +706,5 @@ a.chip{text-decoration:none}
 .pg-appear.big button{min-height:44px;font-size:14px;gap:6px}.pg-appear.big button .ic{width:20px;height:20px}
 .station{width:128px}.sprite svg{display:block}
 .station{width:150px}
+/* stations are buttons: never take the accent hover fill (it hid the white labels) */
+button.station:hover,button.station:focus-visible{background:#11111b80!important;filter:none}
