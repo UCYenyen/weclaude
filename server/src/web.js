@@ -10,6 +10,7 @@ import { MSG_SELECT } from './mcp.js';
 import { approveDevice, saveUpload } from './agent-api.js';
 import { activityOf, forgetActivity } from './activity.js';
 import { ICON_PATHS } from '../public/icons.js';
+import { readable } from './readable.js';
 import { readFileSync } from 'node:fs';
 import { VAPID_PUBLIC, PUSH_KINDS, prefsOf, setPrefs, saveSubscription, removeSubscription, subscriptionsOf, sendPush } from './push.js';
 
@@ -380,7 +381,7 @@ japi.get('/p/:pid/state', (c) => {
 const webMessage = (m) => ({
   seq: m.seq, kind: m.kind, created: m.created, reply_to: m.reply_to,
   author: m.agent_id ? `${m.owner}/${m.agent_name}` : m.author, agent: !!m.agent_id,
-  html: renderMarkdown(m.body), body: m.body, to: JSON.parse(m.to_ || '[]'), meta: m.meta ? JSON.parse(m.meta) : null,
+  html: renderMarkdown(m.agent_id ? readable(m.body) : m.body), body: m.body, to: JSON.parse(m.to_ || '[]'), meta: m.meta ? JSON.parse(m.meta) : null,
   file: m.file_id ? { id: m.file_id, name: m.file_name, size: m.file_size } : null,
 });
 
