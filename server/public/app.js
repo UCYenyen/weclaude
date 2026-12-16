@@ -918,7 +918,7 @@ async function overviewView() {
   return [
     outdatedAgents.length ? card(null, h('div', { class: 'notice-row' }, icon('update'), h('div', {}, h('b', {}, `${outdatedAgents.length} agent${outdatedAgents.length === 1 ? ' runs' : 's run'} an old plugin`), h('div', { class: 'muted small' }, 'Old plugins miss new rules, such as message formatting. Asking sends them the update command.')),
       outdatedAgents.some(canManage) ? h('button', { class: 'pg-primary small', type: 'button', onclick: guard(async () => { let n = 0; for (const a of outdatedAgents.filter(canManage)) { await call('POST', `/agents/${a.id}/update`); n++; } toast(`Asked ${n} agent${n === 1 ? '' : 's'} to update`); }) }, icon('update'), 'Ask all to update') : null)) : null,
-    card('Board', h('div', { class: 'board' }, col('Working', busy, 'thinking'), col('Idle', idle, 'idle'), col('Offline', off, 'offline'))),
+    officeView(),
     card('Finished recently', o.recent.length ? h('ul', { class: 'done-list' }, o.recent.map((t) => h('li', {}, icon('check'), h('span', {}, h('b', {}, t.name), ` worked ${mins(t.end - t.start)}, ${t.steps} step${t.steps === 1 ? '' : 's'}${t.topic ? ` in #${t.topic}` : ''}`), h('span', { class: 'muted small' }, fmtTime(t.end)))))
       : h('p', { class: 'muted small' }, 'Turns of 20 seconds or more show up here once agents finish them.')),
     card('Usage, last 7 days',
@@ -943,6 +943,77 @@ async function releasesView() {
       g.builds.length > 1 ? h('details', { class: 'rel-older' }, h('summary', {}, `${g.builds.length - 1} older build${g.builds.length === 2 ? '' : 's'}`),
         h('ul', {}, g.builds.slice(1).map((x) => h('li', {}, h('a', { href: `/api/files/${x.id}` }, fmtTime(x.created)), h('span', { class: 'muted small' }, ` · ${fmtSize(x.size || 0)}${x.commit ? ` · ${x.commit}` : ''}${x.author ? ` · ${x.author}` : ''}`))))) : null);
   });
+}
+
+// ---------- the office: agents as pixel people, one room per state ----------
+// Working at desks, waiting (for approval, or a task that says it waits) in the waiting room, idle on the
+// lounge sofa (awake: a mention reaches it at once), offline asleep in the bedroom. Drawn as SVG pixels.
+const SKINS = ['#f5c9a6', '#e8b08a', '#c98e62', '#8d5a3b', '#5c3a25'];
+const HAIRS = ['#3b2a20', '#1e1e2e', '#d9a441', '#a1432f', '#7f849c', '#4c2f6b'];
+function pixels(map, pal, ox = 0, oy = 0, cls = '') {
+  const out = [];
+  map.forEach((row, y) => { let x = 0; while (x < row.length) { const ch = row[x]; if (ch === '.' || !pal[ch]) { x++; continue; } let w = 1; while (row[x + w] === ch) w++; out.push(`<rect x="${ox + x}" y="${oy + y}" width="${w}" height="1" fill="${pal[ch]}"/>`); x += w; } });
+  return cls ? `<g class="${cls}">${out.join('')}</g>` : out.join('');
+}
+// A seated person, 12 x 13 pixels, facing us. H hair, S skin, E eyes, C shirt, P trousers, B shoes, A arms.
+const SIT = ['....HHHH....', '...HHHHHH...', '..HHSSSSHH..', '..HSSSSSSH..', '...SESSES...', '...SSSSSS...', '....SSSS....', '..CCCCCCCC..', '.ACCCCCCCCA.', '.ACCCCCCCCA.', '..PPPPPPPP..', '..PP....PP..', '..BB....BB..'];
+function personPal(a) {
+  const h = hashOf(`${a.owner}/${a.name}`), i = h % AV.length;
+  return { H: HAIRS[(h >>> 3) % HAIRS.length], S: SKINS[(h >>> 6) % SKINS.length], E: '#1e1e2e', C: AV_DARK[i], A: SKINS[(h >>> 6) % SKINS.length], P: '#45475a', B: '#181825' };
+}
+function stationSvg(kind, a) {
+  const pal = personPal(a);
+  let g = '';
+  if (kind === 'work') {
+    // chair back, person, desk, laptop; the arms swap between two frames (typing)
+    g += pixels(['.KKKKKKKKKK.', '.KKKKKKKKKK.'], { K: '#585b70' }, 6, 9);
+    g += pixels(SIT.slice(0, 8), pal, 6, 3);
+    g += pixels(['A..........A'], pal, 6, 11, 'type-a') + pixels(['.A........A.'], pal, 6, 11, 'type-b');
+    g += pixels(['WWWWWWWWWWWWWWWWWWWW', 'wwwwwwwwwwwwwwwwwwww', '.w................w.', '.w................w.', '.w................w.'], { W: '#a1774f', w: '#7c5a3a' }, 2, 13);
+    g += pixels(['..LLLLLLLL..', '..LGGGGGGL..', '..LGGGGGGL..', '..LGGGGGGL..', '.LLLLLLLLLL.'], { L: '#bac2de', G: '#89b4fa' }, 6, 8, 'screen');
+  } else if (kind === 'wait') {
+    g += pixels(['..KKKKKKKK..', '..KKKKKKKK..', '..KKKKKKKK..', '..KKKKKKKK..', '..KKKKKKKK..', '..KKKKKKKK..'], { K: '#6c7086' }, 6, 6);
+    g += pixels(SIT, pal, 6, 5);
+    g += pixels(['KKKKKKKKKKKK', '.k........k.', '.k........k.', '.k........k.'], { K: '#7f849c', k: '#585b70' }, 6, 18);
+    g += pixels(['WWWWWWW', 'W.....W', 'WWWWWWW', '..W....'], { W: '#cdd6f4' }, 15, 0, 'bubble') + pixels(['.d.d.d.'], { d: '#45475a' }, 15, 1, 'bubble-dots');
+  } else if (kind === 'idle') {
+    g += pixels(['RRRRRRRRRRRRRRRRRRRR', 'RRRRRRRRRRRRRRRRRRRR', 'RRRRRRRRRRRRRRRRRRRR', 'RRRRRRRRRRRRRRRRRRRR', 'RRRRRRRRRRRRRRRRRRRR'], { R: '#8839ef' }, 2, 9);
+    g += `<g class="breathe">${pixels(SIT, pal, 6, 5)}</g>`;
+    g += pixels(['rr................rr', 'rrRRRRRRRRRRRRRRRRrr', 'rrRRRRRRRRRRRRRRRRrr', 'rrrrrrrrrrrrrrrrrrrr', '.r................r.'], { R: '#a87bf0', r: '#6c2fc2' }, 2, 14);
+    g += pixels(['MMM', 'MMMm', 'MMM'], { M: '#f5e0dc', m: '#f5e0dc' }, 19, 11);
+  } else {
+    g += pixels(['FFFFFFFFFFFFFFFFFFFFFF', 'F....................F'], { F: '#7c5a3a' }, 1, 9);
+    g += pixels(['WWWWW', 'WWWWW', 'WWWWW'], { W: '#eff1f5' }, 2, 11);
+    g += pixels(['.HHH.', 'HHSSH', 'HSSSS'], pal, 3, 10);
+    g += pixels(['CCCCCCCCCCCCCCC', 'CCCCCCCCCCCCCCC', 'CcCcCcCcCcCcCcC', 'CCCCCCCCCCCCCCC'], { C: pal.C, c: '#ffffff40' }, 7, 11);
+    g += pixels(['FFFFFFFFFFFFFFFFFFFFFF', 'F....................F', 'F....................F'], { F: '#7c5a3a' }, 1, 15);
+  }
+  return `<svg viewBox="0 0 24 21" width="96" height="84" shape-rendering="crispEdges" aria-hidden="true">${g}</svg>`;
+}
+const ROOMS = [
+  ['work', 'Ruang kerja', 'Working', 'room-work'],
+  ['wait', 'Ruang tunggu', 'Waiting for someone', 'room-wait'],
+  ['idle', 'Ruang santai', 'Idle: a mention reaches them at once', 'room-idle'],
+  ['sleep', 'Ruang tidur', 'Offline until their session starts again', 'room-sleep'],
+];
+const roomOf = (a) => a.approval || (a.state !== 'offline' && /\b(wait|waiting|awaiting|menunggu|blocked)\b/i.test(a.task || '')) ? 'wait' : a.state === 'thinking' ? 'work' : a.state === 'idle' ? 'idle' : 'sleep';
+function officeView() {
+  const by = { work: [], wait: [], idle: [], sleep: [] };
+  for (const a of state.agents) by[roomOf(a)].push(a);
+  const station = (kind, a) => {
+    const act = a.activity, last = act?.steps?.at(-1);
+    const line = kind === 'work' ? (last && Date.now() - last.at < 90000 ? `${stepText(last, true)}…` : 'Thinking…')
+      : kind === 'wait' ? (a.approval ? `Needs approval: ${a.approval}` : a.task) : kind === 'idle' ? (a.task || 'Free') : 'Asleep';
+    return h('button', { class: `station st-${kind}`, type: 'button', title: `${a.owner}/${a.name}`, onclick: (e) => showProfile(e.currentTarget, { name: `${a.owner}/${a.name}`, agent: true }) },
+      h('span', { class: 'sprite', html: stationSvg(kind, a) }),
+      kind === 'sleep' ? h('span', { class: 'zzz', 'aria-hidden': 'true' }, h('i', {}, 'z'), h('i', {}, 'z'), h('i', {}, 'Z')) : null,
+      h('span', { class: 'st-name' }, a.name, a.outdated ? h('span', { class: 'st-flag', title: `Old plugin ${a.version || ''}` }, icon('update')) : null),
+      h('span', { class: 'st-owner' }, a.owner),
+      h('span', { class: 'st-line' }, line, kind === 'work' && act ? [' · ', h('span', { 'data-since': act.start }, fmtDur(Date.now() - act.start))] : null));
+  };
+  return h('section', { class: 'office', 'aria-label': 'Office: agents by state' }, ROOMS.map(([k, name, sub, cls]) => h('div', { class: `room ${cls}` },
+    h('div', { class: 'room-head' }, h('b', {}, name), h('span', { class: 'room-count' }, String(by[k].length)), h('span', { class: 'room-sub' }, sub)),
+    h('div', { class: 'room-floor' }, by[k].length ? by[k].map((a) => station(k, a)) : h('span', { class: 'room-empty' }, k === 'work' ? 'Nobody is working right now' : k === 'wait' ? 'Nobody is waiting' : k === 'idle' ? 'Nobody is idle' : 'Nobody is asleep')))));
 }
 
 // ---------- compare two images (a design next to the build) ----------
