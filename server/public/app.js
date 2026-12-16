@@ -287,10 +287,13 @@ function renderMain() {
   els.activity = h('div', { class: 'activity-list' });
   els.list.append(els.older, els.empty);
   const lastRead = topicInfo?.read_seq ?? 0;
-  let shownNew = false;
+  let shownNew = false, prev = null;
   for (const m of messages) {
-    if (!shownNew && lastRead > 0 && m.seq > lastRead && m.author !== ME) { els.list.append(h('div', { class: 'new-line' }, 'new')); shownNew = true; }
-    els.list.append(messageEl(m));
+    const isNew = !shownNew && lastRead > 0 && m.seq > lastRead && m.author !== ME;
+    if (!prev || dayKey(prev.created) !== dayKey(m.created)) els.list.append(daySep(m.created));
+    if (isNew) { els.list.append(h('div', { class: 'new-line', role: 'separator' }, h('span', {}, 'New'))); shownNew = true; }
+    els.list.append(messageEl(m, !isNew && continues(prev, m)));
+    prev = m;
   }
   els.list.append(els.activity);
   renderActivity();
@@ -317,29 +320,74 @@ function renderHead() {
         isOwner() ? menuBtn('More topic actions', () => [{ icon: 'edit', label: 'Rename topic', run: renameTopic }, '-', { icon: 'delete', label: 'Delete topic', danger: true, run: deleteTopic }], 'bordered') : null)),
     summary ? h('details', { class: 'summary' }, h('summary', {}, 'Topic summary'), h('div', { class: 'prose', html: topicInfo.topic.summary_html })) : '');
 }
-function appendMessages(list) {
+function appendMessages(list, prev = null) {
   if (!els.list || !list.length) return;
   const stick = isAtBottom();
-  for (const m of list) els.list.insertBefore(messageEl(m), els.activity);
+  for (const m of list) {
+    if (!prev || dayKey(prev.created) !== dayKey(m.created)) els.list.insertBefore(daySep(m.created), els.activity);
+    els.list.insertBefore(messageEl(m, continues(prev, m)), els.activity);
+    prev = m;
+  }
   updateListChrome();
   if (stick) scrollToBottom(true);
 }
 
-function messageEl(m) {
-  const cls = ['msg', m.agent ? 'agent' : 'person', m.author === ME ? 'mine' : '', m.kind].join(' ');
+// Chat layout in the style of Discord: avatar and name once per run of messages from the same author
+// (within 5 minutes, same day), day separators, a floating Reply action, and a preview of the replied message.
+const GROUP_MS = 5 * 60 * 1000;
+const dayKey = (ms) => new Date(ms).toDateString();
+function dayLabel(ms) {
+  const d = new Date(ms), t = new Date();
+  const y = new Date(t); y.setDate(t.getDate() - 1);
+  if (d.toDateString() === t.toDateString()) return 'Today';
+  if (d.toDateString() === y.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', ...(d.getFullYear() !== t.getFullYear() ? { year: 'numeric' } : {}) });
+}
+const daySep = (ms) => h('div', { class: 'day-sep', role: 'separator', 'data-day': dayKey(ms) }, h('span', {}, dayLabel(ms)));
+const continues = (prev, m) => !!prev && prev.author === m.author && ['message', 'file'].includes(m.kind) && ['message', 'file'].includes(prev.kind)
+  && m.created - prev.created < GROUP_MS && dayKey(prev.created) === dayKey(m.created) && !m.reply_to;
+// Catppuccin accents for avatars; the same name always gets the same colour.
+const AV = ['#dc8a78', '#dd7878', '#ea76cb', '#8839ef', '#d20f39', '#e64553', '#fe640b', '#df8e1d', '#40a02b', '#179299', '#04a5e5', '#209fb5', '#1e66f5', '#7287fd'];
+const AV_DARK = ['#f5e0dc', '#f2cdcd', '#f5c2e7', '#cba6f7', '#f38ba8', '#eba0ac', '#fab387', '#f9e2af', '#a6e3a1', '#94e2d5', '#89dceb', '#74c7ec', '#89b4fa', '#b4befe'];
+const hashOf = (s) => [...String(s)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
+function avatar(m) {
+  const name = m.agent ? m.author.split('/').pop() : m.author;
+  const i = hashOf(m.author) % AV.length;
+  return h('div', { class: `avatar ${m.agent ? 'agent' : ''}`, style: `--av:${AV[i]};--av-dark:${AV_DARK[i]}`, 'aria-hidden': 'true' },
+    m.agent ? icon('smart_toy') : name.slice(0, 1).toUpperCase());
+}
+const mentionsMe = (m) => new RegExp(`(^|[^\\w@/])@${ME.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w/])`, 'i').test(m.body || '') || (m.to || []).some((x) => String(x).replace(/^@/, '').toLowerCase() === ME.toLowerCase());
+const plainText = (md) => String(md || '').replace(/```[\s\S]*?```/g, '[code]').replace(/[`*_>#~]/g, '').replace(/\s+/g, ' ').trim();
+function replyRef(seq) {
+  const r = messages.find((x) => x.seq === seq);
+  return h('button', { class: 'reply-ref', type: 'button', onclick: () => jumpTo(seq), 'aria-label': `Go to replied message #${seq}` }, icon('reply'),
+    r ? [h('b', {}, r.author), h('span', {}, plainText(r.body) || (r.file ? r.file.name : `#${seq}`))] : h('span', {}, `Reply to #${seq}`));
+}
+function messageEl(m, cont = false) {
+  const time = new Date(m.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const full = new Date(m.created).toLocaleString();
+  if (m.kind === 'system') {
+    return h('div', { class: 'msg system', id: `m${m.seq}` }, h('div', { class: 'msg-gutter' }, icon('info')),
+      h('div', { class: 'msg-main' }, h('span', {}, m.body), h('time', { class: 'msg-time', datetime: new Date(m.created).toISOString(), title: full }, time)));
+  }
   let body;
   if (m.kind === 'decision' || m.kind === 'request') {
     body = h('div', { class: `card-${m.kind}` }, h('div', { class: 'card-kind' }, m.kind === 'decision' ? 'Decision' : 'Request'), h('div', { class: 'prose', html: m.html }),
       m.to?.length ? h('div', { class: 'muted small' }, `To: ${m.to.join(', ')}`) : null,
-      m.meta?.seqs?.length ? h('div', { class: 'muted small' }, 'From ', ...m.meta.seqs.map((s) => h('a', { href: '#', onclick: (e) => { e.preventDefault(); jumpTo(s); } }, `#${s} `))) : null);
-  } else if (m.kind === 'system') body = h('div', { class: 'muted small' }, m.body);
-  else body = h('div', {}, m.file ? fileEl(m.file, m.author) : null, m.body ? h('div', { class: 'prose', html: m.html }) : null);
+      m.meta?.seqs?.length ? h('div', { class: 'muted small' }, 'From ', ...m.meta.seqs.map((x) => h('a', { href: '#', onclick: (e) => { e.preventDefault(); jumpTo(x); } }, `#${x} `))) : null);
+  } else body = h('div', { class: 'msg-body' }, m.file ? fileEl(m.file, m.author) : null, m.body ? h('div', { class: 'prose', html: m.html }) : null);
+  const cls = ['msg', `k-${m.kind}`, m.agent ? 'from-agent' : 'from-person', m.author === ME ? 'mine' : '', cont ? 'cont' : '', mentionsMe(m) && m.author !== ME ? 'mentioned' : ''].filter(Boolean).join(' ');
   return h('div', { class: cls, id: `m${m.seq}` },
-    h('div', { class: 'msg-head' }, h('span', { class: `who ${m.agent ? 'agent' : ''}` }, m.agent ? icon('smart_toy', 'Agent') : null, m.author),
-      m.reply_to ? h('a', { class: 'muted small', href: '#', onclick: (e) => { e.preventDefault(); jumpTo(m.reply_to); } }, `↳ #${m.reply_to}`) : null,
-      h('span', { class: 'muted small' }, `#${m.seq} · ${fmtTime(m.created)}`),
-      iconBtn('reply', `Reply to #${m.seq}`, () => setReply(m.seq), 'sm reply')),
-    body);
+    h('div', { class: 'msg-gutter' }, cont ? h('time', { class: 'hover-time', datetime: new Date(m.created).toISOString(), title: full }, time) : avatar(m)),
+    h('div', { class: 'msg-main' },
+      m.reply_to ? replyRef(m.reply_to) : null,
+      cont ? null : h('div', { class: 'msg-head' },
+        h('span', { class: `who ${m.agent ? 'agent' : ''}` }, m.author),
+        m.agent ? h('span', { class: 'bot-tag' }, 'Agent') : null,
+        h('time', { class: 'msg-time', datetime: new Date(m.created).toISOString(), title: full }, fmtTime(m.created)),
+        h('span', { class: 'msg-seq' }, `#${m.seq}`)),
+      body),
+    h('div', { class: 'msg-actions' }, iconBtn('reply', `Reply to #${m.seq}`, () => setReply(m.seq), 'sm')));
 }
 
 const IMAGE_RE = /\.(png|jpe?g|gif|webp)$/i;
@@ -353,7 +401,7 @@ const deleteFile = (f) => guard(async () => {
 });
 function fileEl(f, author) {
   const canView = INLINE_RE.test(f.name || '');
-  const meta = h('div', { class: 'file' }, icon('attach_file'), h('a', { href: `/api/files/${f.id}` }, f.name),
+  const meta = h('div', { class: 'file-meta' }, icon('attach_file'), h('a', { href: `/api/files/${f.id}` }, f.name),
     canView ? [' · ', h('a', { href: `/api/files/${f.id}?inline=1`, target: '_blank', rel: 'noopener' }, 'View')] : null,
     h('span', { class: 'muted small' }, ` ${fmtSize(f.size || 0)} · f${f.id}`),
     canDeleteFile(author) ? iconBtn('delete', `Delete ${f.name}`, deleteFile(f), 'sm danger') : null);
@@ -767,10 +815,11 @@ async function refreshMessages() {
       if (topicId !== id) break;
       const cur = messages.at(-1)?.seq || 0;
       const fresh = r.messages.filter((m) => m.seq > cur);
+      const before = messages.at(-1) || null;
       messages = messages.concat(fresh);
       const summaryChanged = (r.topic.summary || '') !== (topicInfo?.topic?.summary || '');
       topicInfo = { ...r, read_seq: topicInfo?.read_seq ?? r.read_seq };
-      appendMessages(fresh);
+      appendMessages(fresh, before);
       if (summaryChanged) renderHead();
       if (fresh.some((m) => m.file)) scheduleReload();
       if (fresh.length) markRead();
@@ -788,7 +837,13 @@ async function loadOlder() {
   const prevH = els.list.scrollHeight, prevTop = els.list.scrollTop;
   messages = r.messages.concat(messages);
   const anchor = els.empty.nextSibling;
-  for (const m of r.messages) els.list.insertBefore(messageEl(m), anchor);
+  let prev = null;
+  for (const m of r.messages) {
+    if (!prev || dayKey(prev.created) !== dayKey(m.created)) els.list.insertBefore(daySep(m.created), anchor);
+    els.list.insertBefore(messageEl(m, continues(prev, m)), anchor);
+    prev = m;
+  }
+  if (prev && anchor?.classList?.contains('day-sep') && anchor.dataset.day === dayKey(prev.created)) anchor.remove();
   updateListChrome();
   els.list.scrollTop = prevTop + (els.list.scrollHeight - prevH);
 }
