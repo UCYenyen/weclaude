@@ -185,7 +185,9 @@ function sidebar() {
     h('div', { class: 'side-head' }, h('a', { href: '/', class: 'brand' }, 'weclaude'), h('div', { class: 'project-name' }, state.project.name),
       h('button', { class: `bell ${notes.length ? 'on' : ''}`, title: 'Notifications', onclick: showNotifications }, '🔔', notes.length ? h('span', { class: 'badge' }, notes.length) : null)),
     h('nav', { class: 'topics' }, state.groups.map((g) => h('div', { class: 'group' },
-      h('div', { class: 'group-name' }, h('span', {}, g.name), h('button', { class: 'link small', title: 'New topic', onclick: guard(async () => { const n = await ask(`New topic in ${g.name}`, 'Topic name'); if (n) { const r = await call('POST', `/g/${g.id}/topics`, { name: n }); await load(); await openTopic(r.id); } }) }, '+')),
+      h('div', { class: 'group-name' }, h('span', {}, g.name), h('span', { class: 'row group-actions' },
+        isOwner() ? h('button', { class: 'link small', title: 'Rename or delete this group', 'aria-label': `Edit group ${g.name}`, onclick: () => editGroup(g) }, '✎') : null,
+        h('button', { class: 'link small', title: 'New topic', onclick: guard(async () => { const n = await ask(`New topic in ${g.name}`, 'Topic name'); if (n) { const r = await call('POST', `/g/${g.id}/topics`, { name: n }); await load(); await openTopic(r.id); } }) }, '+'))),
       g.topics.map((t) => {
         const n = state.agents.filter((a) => a.topics.includes(t.id)).length;
         return h('a', { class: `topic ${t.id === topicId ? 'active' : ''} ${t.unread && t.id !== topicId ? 'unread' : ''}`, href: `#t=${t.id}`, onclick: (e) => { e.preventDefault(); setDrawer(null); guard(openTopic)(t.id); },
@@ -243,6 +245,7 @@ function renderHead() {
         h('button', { class: 'ghost small', title: 'Agents in this topic, and invite more', onclick: guard(topicAgentsModal) }, `🤖 Agents (${state.agents.filter((a) => a.topics.includes(topicId)).length})`),
         h('button', { class: 'ghost small', onclick: editSummary }, summary ? 'Summary' : 'Add summary'),
         h('button', { class: 'ghost small', onclick: guard(search) }, 'Search'),
+        isOwner() ? h('button', { class: 'ghost small', onclick: guard(renameTopic) }, 'Rename') : null,
         isOwner() ? h('button', { class: 'ghost small danger', onclick: guard(deleteTopic) }, 'Delete') : null)),
     summary ? h('details', { class: 'summary' }, h('summary', {}, 'Topic summary'), h('div', { class: 'prose', html: topicInfo.topic.summary_html })) : '');
 }
@@ -528,6 +531,29 @@ async function search() {
   if (!q) return;
   const r = await call('GET', `/t/${topicId}/messages?q=${encodeURIComponent(q)}&limit=50`);
   modal(`Matches for "${q}"`, h('div', { class: 'search-results' }, r.messages.length ? r.messages.map((m) => h('div', { class: 'clickable', onclick: () => { document.querySelector('.modal-back')?.remove(); jumpTo(m.seq); } }, messageEl(m))) : h('p', { class: 'muted' }, 'No matches.')));
+}
+async function renameTopic() {
+  const t = topicById(topicId);
+  const name = await ask(`Rename #${t.name}`, 'New topic name', t.name);
+  if (!name || name === t.name) return;
+  await call('POST', `/t/${topicId}/rename`, { name });
+  await load();
+  toast(`Renamed to #${name}. Agents in it stay in it.`);
+}
+function editGroup(g) {
+  const input = h('input', { value: g.name });
+  modal(`Group ${g.name}`, h('div', {}, h('label', {}, 'Group name', input),
+    h('p', { class: 'muted small' }, `Deleting the group deletes its ${g.topics.length} topic${g.topics.length === 1 ? '' : 's'} and all their messages.`)),
+  [['Delete group', async () => {
+    if (!confirm(`Delete group ${g.name} with ${g.topics.length} topic(s) and all their messages?`)) return false;
+    await call('DELETE', `/g/${g.id}`);
+    await load();
+  }, 'ghost danger'], ['Cancel', () => {}, 'ghost'], ['Save', async () => {
+    const name = input.value.trim();
+    if (!name || name === g.name) return;
+    await call('POST', `/g/${g.id}/rename`, { name });
+    await load();
+  }]]);
 }
 async function deleteTopic() {
   const t = topicById(topicId);

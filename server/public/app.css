@@ -138,3 +138,4 @@ select{font:inherit;color:var(--text);background:var(--panel);border:1px solid v
 button.danger-btn{background:var(--danger);color:var(--on-accent)}button.danger-btn:hover{background:var(--danger);filter:brightness(1.1)}
 .form p.small{margin:-.3em 0 .8em}
 .agent-actions button,.topic-head button{white-space:nowrap}
+.group-actions{gap:.5em}.group-actions .link{color:var(--muted)}.group-actions .link:hover{color:var(--accent)}

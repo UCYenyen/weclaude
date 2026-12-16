@@ -359,6 +359,34 @@ japi.delete('/t/:tid', (c) => {
 });
 
 const NAME_OK = (s) => /^[^/\n]{1,60}$/.test(s) && s.trim() === s;
+// Rename a topic or a group. Agents address topics by id (tN) or by path, so joined agents keep the topic;
+// a system note in the topic records the old name, and the paths agents see change with the next status.
+japi.post('/t/:tid/rename', async (c) => {
+  const x = topicFor(c, c.req.param('tid'));
+  if (!x) return bad(c, 'No such topic', 404);
+  if (x.p.role !== 'owner') return bad(c, 'Only the project owner can rename topics', 403);
+  const name = String((await c.req.json().catch(() => ({}))).name || '').trim();
+  if (!NAME_OK(name)) return bad(c, 'Names: up to 60 characters, no /');
+  if (name === x.t.name) return c.json({ ok: true });
+  if (get('SELECT 1 FROM topics WHERE group_id=? AND name=? AND id<>?', x.t.group_id, name, x.t.id)) return bad(c, 'That group already has a topic with that name', 409);
+  run('UPDATE topics SET name=? WHERE id=?', name, x.t.id);
+  postMessage(x.t.id, { userId: c.get('user').id, agentId: null }, { body: `${c.get('user').username} renamed this topic from ${x.t.name} to ${name}.`, kind: 'system', wake: false });
+  emitProject(x.p.id, { type: 'topics' });
+  return c.json({ ok: true });
+});
+japi.post('/g/:gid/rename', async (c) => {
+  const g = get('SELECT * FROM groups_ WHERE id=?', Number(c.req.param('gid')));
+  const p = g && projectFor(c, g.project_id);
+  if (!p) return bad(c, 'No such group', 404);
+  if (p.role !== 'owner') return bad(c, 'Only the project owner can rename groups', 403);
+  const name = String((await c.req.json().catch(() => ({}))).name || '').trim();
+  if (!NAME_OK(name)) return bad(c, 'Names: up to 60 characters, no /');
+  if (name === g.name) return c.json({ ok: true });
+  if (get('SELECT 1 FROM groups_ WHERE project_id=? AND name=? AND id<>?', p.id, name, g.id)) return bad(c, 'That group exists', 409);
+  run('UPDATE groups_ SET name=? WHERE id=?', name, g.id);
+  emitProject(p.id, { type: 'topics' });
+  return c.json({ ok: true });
+});
 japi.post('/p/:pid/groups', async (c) => {
   const p = projectFor(c, c.req.param('pid'));
   if (!p) return bad(c, 'No such project', 404);
