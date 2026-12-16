@@ -120,3 +120,13 @@ if (acct) {
   document.addEventListener('pointerdown', (e) => { if (acct.open && !acct.contains(e.target)) acct.open = false; });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && acct.open) { acct.open = false; acct.querySelector('summary').focus(); } });
 }
+
+// Appearance: System, Light or Dark, saved on this device and applied at once.
+function applyTheme(t) {
+  if (t === 'light' || t === 'dark') { document.documentElement.dataset.theme = t; localStorage.setItem('weclaude.theme', t); }
+  else { delete document.documentElement.dataset.theme; localStorage.removeItem('weclaude.theme'); }
+  const cur = localStorage.getItem('weclaude.theme') || 'system';
+  for (const b of document.querySelectorAll('[data-theme-set]')) { const on = b.dataset.themeSet === cur; b.setAttribute('aria-pressed', String(on)); if (b.getAttribute('role') === 'radio') b.setAttribute('aria-checked', String(on)); }
+}
+for (const b of document.querySelectorAll('[data-theme-set]')) b.addEventListener('click', () => applyTheme(b.dataset.themeSet));
+applyTheme(localStorage.getItem('weclaude.theme') || 'system');

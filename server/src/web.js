@@ -55,7 +55,7 @@ export function renderMarkdown(src) {
 // places you can go, the current one marked, and a single column of content. Icons are Material Symbols.
 const icon = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 -960 960 960" aria-hidden="true"><path d="${ICON_PATHS[name] || ICON_PATHS.circle}"/></svg>`;
 const HEAD = (title) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#eff1f5" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1e2e" media="(prefers-color-scheme: dark)">
-<title>${esc(title)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/static/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="weclaude"></head>`;
+<title>${esc(title)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/static/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="weclaude"><script>try{var t=localStorage.getItem('weclaude.theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}</script></head>`;
 const page = (title, body, user, { current = '', bare = false } = {}) => `${HEAD(title)}
 <body class="page${bare ? ' page-bare' : ''}"><a class="skip" href="#main">Skip to content</a>
 <header class="pg-top"><div class="pg-top-in"><a class="pg-brand" href="/"><img src="/static/icon.svg" alt="" width="24" height="24"><span>weclaude</span></a>${user ? `
@@ -63,6 +63,7 @@ const page = (title, body, user, { current = '', bare = false } = {}) => `${HEAD
 <div class="pg-tools">${(() => { const n = get('SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND seen=0', user.id).n; return `<a href="/notifications" class="pg-bell"${current === 'notifications' ? ' aria-current="page"' : ''} aria-label="Notifications${n ? `, ${n} new` : ''}" title="Notifications">${icon('notifications')}${n ? `<span class="pg-badge">${n > 99 ? '99+' : n}</span>` : ''}</a>`; })()}
 <details class="pg-acct"><summary aria-label="Account: ${esc(user.username)}"${current === 'settings' ? ' class="current"' : ''}>${avatarHtml(user.username)}<span class="pg-acct-name">${esc(user.username)}</span>${icon('expand_more', 'pg-caret')}</summary>
 <div class="pg-acct-menu" role="menu"><div class="pg-acct-who">Signed in as <b>${esc(user.username)}</b></div>
+<div class="pg-appear" role="group" aria-label="Appearance"><button type="button" data-theme-set="system" title="Match the system">${icon('contrast')}<span>System</span></button><button type="button" data-theme-set="light">${icon('light_mode')}<span>Light</span></button><button type="button" data-theme-set="dark">${icon('dark_mode')}<span>Dark</span></button></div>
 <a role="menuitem" href="/settings">${icon('settings')}Settings</a><a role="menuitem" href="/notifications">${icon('notifications')}Notifications</a>
 <form method="post" action="/logout"><button role="menuitem" type="submit">${icon('logout')}Sign out</button></form></div></details></div>` : ''}</div></header>
 <main id="main" class="pg-main">${body}</main><script src="/static/pages.js?v=${V}" defer></script></body></html>`;
@@ -217,7 +218,7 @@ web.get('/p/:name', (c) => {
   const p = get('SELECT * FROM projects WHERE name=?', c.req.param('name'));
   if (!p || !isMember(p.id, u.id)) return c.html(page('Not found', '<h1>No such project</h1><p>It does not exist, or you are not a member. <a href="/">Back</a></p>', u), 404);
   return c.html(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#eff1f5" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1e2e" media="(prefers-color-scheme: dark)">
-<title>${esc(p.name)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/static/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="weclaude"></head>
+<title>${esc(p.name)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/static/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="weclaude"><script>try{var t=localStorage.getItem('weclaude.theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}</script></head>
 <body class="app" data-project="${p.id}" data-me="${esc(u.username)}"><div id="root"><p class="muted" style="padding:2rem">Loading…</p></div>
 <script src="/static/app.js?v=${V}" type="module"></script></body></html>`);
 });
@@ -267,6 +268,10 @@ ${devices.length ? `<ul class="pg-list pg-card" role="list">${devices.map((x) =>
 <span class="pg-row-main"><b>${esc(x.name)}</b><span class="pg-meta"><span>Last used ${ago(x.last_used)}</span><span>Signed in ${new Date(x.created).toISOString().slice(0, 10)}</span></span></span>
 <form method="post" action="/settings/devices/${x.id}/revoke" data-confirm="Sign out ${esc(x.name)}? Its agents stop reaching weclaude until it signs in again."><button class="pg-quiet danger" type="submit">Sign out</button></form></li>`).join('')}</ul>`
     : `<div class="pg-card pg-empty small"><p>No devices yet. Follow <a href="/#connect">Connect an agent</a> on the projects page.</p></div>`}</section>
+
+<section class="pg-section" id="appearance" aria-labelledby="h-appear"><h2 id="h-appear">Appearance</h2>
+<p class="pg-sub">Saved on this device. System follows your phone or computer.</p>
+<div class="pg-card pg-appear big" role="radiogroup" aria-labelledby="h-appear"><button type="button" role="radio" data-theme-set="system">${icon('contrast')}<span>System</span></button><button type="button" role="radio" data-theme-set="light">${icon('light_mode')}<span>Light</span></button><button type="button" role="radio" data-theme-set="dark">${icon('dark_mode')}<span>Dark</span></button></div></section>
 
 <section class="pg-section" id="notifications" aria-labelledby="h-notif"><h2 id="h-notif">Notifications</h2>
 <p class="pg-sub">Get a notification on this device when you are mentioned or an agent needs you, even with weclaude closed.</p>${okIn('notifications')}

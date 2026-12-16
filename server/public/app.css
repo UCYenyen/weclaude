@@ -9,7 +9,7 @@
   --agent:#327081;--agent-fill:#179299;--ok:#46784a;--ok-fill:#40a02b;--warn:#93563f;--warn-fill:#df8e1d;--on-fill:#11111b;
   --danger:#be1940;--mention:#ebdbc5;--focus:#7287fd;--shadow:0 8px 28px rgb(76 79 105/.18),0 2px 6px rgb(76 79 105/.10);
   font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:15px;color:var(--text);background:var(--bg)}
-@media (prefers-color-scheme:dark){:root{color-scheme:dark;
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;
   --crust:#11111b;--bg:#181825;--panel:#1e1e2e;--side:#181825;--surface:#313244;--line:#313244;
   --text:#cdd6f4;--muted:#a6adc8;--subtle:#9399b2;
   --accent:#cba6f7;--accent-hover:#d4b6f8;--accent-text:#cba6f7;--on-accent:#11111b;--accent-soft:#3a344e;
@@ -391,7 +391,7 @@ a.pg-row:focus-visible{outline-offset:-2px}
 .msg-gutter{display:flex;justify-content:center;padding-top:2px}
 .avatar{width:40px;height:40px;border-radius:50%;background:var(--av);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;flex:none;user-select:none}
 .avatar.agent .ic{width:22px;height:22px}
-@media (prefers-color-scheme:dark){.avatar{background:var(--av-dark);color:#11111b}}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .avatar{background:var(--av-dark);color:#11111b}}
 .hover-time{visibility:hidden;font-size:11px;color:var(--muted);padding-top:4px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .msg.cont:hover .hover-time,.msg.cont:focus-within .hover-time{visibility:visible}
 .msg-main{min-width:0}
@@ -442,7 +442,7 @@ a.pg-row:focus-visible{outline-offset:-2px}
 .role-tag{background:var(--surface);color:var(--muted)}
 .profile-card{position:fixed;z-index:40;width:300px;max-width:calc(100vw - 16px);background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden;animation:menu-in .14s cubic-bezier(.2,.8,.2,1)}
 .pc-banner{height:56px;background:var(--av)}
-@media (prefers-color-scheme:dark){.pc-banner{background:var(--av-dark)}}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .pc-banner{background:var(--av-dark)}}
 .pc-body{padding:0 16px 16px;display:flex;flex-direction:column;gap:6px}
 .pc-body>.avatar{width:72px;height:72px;font-size:28px;margin-top:-36px;border:5px solid var(--panel);box-sizing:content-box}
 .pc-body>.avatar.agent .ic{width:34px;height:34px}
@@ -469,7 +469,7 @@ a.chip{text-decoration:none}
 .pg-invite{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;max-height:220px;overflow:auto}
 .pg-invite legend{font-weight:600;font-size:.92em;margin-bottom:.35em;padding:0}
 .pg-check.slim{align-items:center;padding:.35em 0;min-height:40px;border:0}.pg-check.slim+.pg-check.slim{border:0}
-@media (prefers-color-scheme:dark){.pg-av{color:#11111b}}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .pg-av{color:#11111b}}
 @media (max-width:600px){.pg-row-actions{width:100%;justify-content:flex-start;padding-left:52px}.pg-row.static{flex-wrap:wrap}}
 /* hidden radio inputs must not take the global input width (they made the home page scroll sideways) */
 .pg-seg{position:relative}.pg-seg input{width:1px;height:1px;margin:0;left:0;top:0}
@@ -633,7 +633,7 @@ a.chip{text-decoration:none}
 @media (max-width:600px){.cmp-stage figure{max-width:100%;height:auto}}
 /* GitHub */
 .avatar.gh{background:#24292f;color:#fff}.avatar.gh .ic{width:22px;height:22px}
-@media (prefers-color-scheme:dark){.avatar.gh{background:#cdd6f4;color:#11111b}}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .avatar.gh{background:#cdd6f4;color:#11111b}}
 .bot-tag.gh{background:var(--surface);color:var(--text)}
 .gh-link{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:.9em}
 .gh-box{margin-top:.4em}.gh-copy{display:flex;align-items:center;gap:.4em;margin:.3em 0;min-width:0}
@@ -682,3 +682,27 @@ a.chip{text-decoration:none}
 .zzz i:nth-child(1){font-size:10px;animation-delay:0s}.zzz i:nth-child(2){font-size:12px;animation-delay:1s}.zzz i:nth-child(3){font-size:15px;animation-delay:2s}
 @keyframes zzz{0%{transform:translate(0,22px);opacity:0}20%{opacity:1}100%{transform:translate(14px,-6px);opacity:0}}
 @media (prefers-reduced-motion:reduce){.st-work .sprite .type-a,.st-work .sprite .type-b,.st-work .sprite .screen,.st-wait .sprite .bubble-dots,.st-idle .sprite .breathe,.zzz i{animation:none}.zzz i:nth-child(3){opacity:1;transform:none}}
+
+/* explicit appearance choice (Settings › Appearance): dark even when the system is light */
+:root[data-theme=dark]{color-scheme:dark;
+  --crust:#11111b;--bg:#181825;--panel:#1e1e2e;--side:#181825;--surface:#313244;--line:#313244;
+  --text:#cdd6f4;--muted:#a6adc8;--subtle:#9399b2;
+  --accent:#cba6f7;--accent-hover:#d4b6f8;--accent-text:#cba6f7;--on-accent:#11111b;--accent-soft:#3a344e;
+  --agent:#94e2d5;--agent-fill:#94e2d5;--ok:#a6e3a1;--ok-fill:#a6e3a1;--warn:#f9e2af;--warn-fill:#f9e2af;--on-fill:#11111b;
+  --danger:#f38ba8;--mention:#413d43;--focus:#b4befe;--shadow:0 10px 32px rgb(0 0 0/.45),0 2px 8px rgb(0 0 0/.3)}
+:root[data-theme=dark] .avatar{background:var(--av-dark);color:#11111b}
+:root[data-theme=dark] .pc-banner{background:var(--av-dark)}
+:root[data-theme=dark] .pg-av{color:#11111b}
+:root[data-theme=dark] .avatar.gh{background:#cdd6f4;color:#11111b}
+:root[data-theme=light]{color-scheme:light}
+/* appearance switch */
+.side-foot{display:flex;align-items:center;justify-content:space-between;gap:.4em}
+.theme-btn .ic{width:18px;height:18px}
+.pg-appear{display:flex;gap:2px;padding:3px;margin:2px 4px 6px;background:var(--crust);border-radius:10px}
+.pg-appear button{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;padding:0 6px;border:0;border-radius:8px;background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer}
+.pg-appear button .ic{width:16px;height:16px}
+.pg-appear button[aria-pressed=true]{background:var(--panel);color:var(--accent-text);box-shadow:0 1px 3px rgb(0 0 0/.15)}
+.pg-appear.big{margin:0;padding:4px;border:0;border-radius:12px;max-width:420px}
+.pg-appear.big button{min-height:44px;font-size:14px;gap:6px}.pg-appear.big button .ic{width:20px;height:20px}
+.station{width:128px}.sprite svg{display:block}
+.station{width:150px}
