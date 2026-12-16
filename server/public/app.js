@@ -130,9 +130,18 @@ function agentMenu(a) {
     here && !inHere && others.length ? { icon: 'swap_horiz', label: others.length === 1 ? `Move here from #${topicById(others[0]).name}` : `Move to #${here.name}…`, run: () => (others.length === 1 ? moveAgent(a, others[0], topicId) : dropAgentOnTopic(a.id, topicId)) } : null,
     here && inHere ? { icon: 'close', label: `Remove from #${here.name}`, run: () => removeAgent(a, topicId) } : null,
     { icon: 'tag', label: 'Choose topics…', run: () => agentTopicsModal(a) },
+    { icon: 'edit', label: 'Rename agent…', run: () => renameAgent(a) },
     '-',
     { icon: 'person_remove', label: 'Remove from project', danger: true, run: async () => { if (confirm(`Remove ${a.owner}/${a.name} from the project?`)) { await call('POST', `/agents/${a.id}/remove`); await load(); } } },
   ];
+}
+
+async function renameAgent(a) {
+  const name = (await ask(`Rename ${agentLabel(a)}`, 'New name (lowercase letters, digits and -)', a.name))?.toLowerCase();
+  if (!name || name === a.name) return;
+  await call('POST', `/agents/${a.id}/rename`, { name });
+  await load();
+  toast(`Renamed to ${a.owner}/${name}. Mention it as @${a.owner}/${name} from now on.`);
 }
 
 // Dropped an agent on a topic: ask whether to move it here or add it here.
@@ -414,9 +423,91 @@ function setReply(seq) {
   els.replyBar.hidden = !seq;
   if (seq) els.ta.focus();
 }
+// @ suggestions: typing @ in the message box lists the project's agents and people to ping. Agents in the
+// open topic and online come first. Arrow keys or the pointer pick one; Enter or Tab inserts it.
+function mentionPicker(ta) {
+  const pop = h('div', { class: 'mention-pop', role: 'listbox', id: 'mention-list', 'aria-label': 'People and agents to mention', hidden: true });
+  ta.setAttribute('role', 'combobox');
+  ta.setAttribute('aria-autocomplete', 'list');
+  ta.setAttribute('aria-controls', 'mention-list');
+  ta.setAttribute('aria-expanded', 'false');
+  let items = [], active = 0, range = null;
+  const close = () => { pop.hidden = true; items = []; range = null; ta.setAttribute('aria-expanded', 'false'); ta.removeAttribute('aria-activedescendant'); };
+  const RANK = { thinking: 0, idle: 0, offline: 1 };
+  function candidates(q) {
+    q = q.toLowerCase();
+    const agents = state.agents.map((a) => ({ kind: 'agent', label: `${a.owner}/${a.name}`, name: a.name, sub: `${a.state}${a.topics.includes(topicId) ? ' · in this topic' : ''}`, st: a.state, here: a.topics.includes(topicId) }));
+    const people = state.people.filter((p) => p.username !== ME).map((p) => ({ kind: 'person', label: p.username, name: p.username, sub: p.role === 'owner' ? 'person · project owner' : 'person' }));
+    const score = (c) => {
+      const l = c.label.toLowerCase(), n = c.name.toLowerCase();
+      if (!q) return 2;
+      if (n.startsWith(q) || l.startsWith(q)) return 0;
+      if (l.includes(q)) return 1;
+      return -1;
+    };
+    return [...agents, ...people].map((c) => ({ ...c, s: score(c) })).filter((c) => c.s >= 0)
+      .sort((a, b) => a.s - b.s || (b.here ? 1 : 0) - (a.here ? 1 : 0) || (RANK[a.st] ?? 2) - (RANK[b.st] ?? 2) || a.label.localeCompare(b.label))
+      .slice(0, 8);
+  }
+  function render() {
+    pop.replaceChildren(...items.map((c, i) => h('div', { class: `mention-opt ${i === active ? 'active' : ''}`, role: 'option', id: `mention-opt-${i}`, 'aria-selected': i === active ? 'true' : 'false',
+      onpointerdown: (e) => { e.preventDefault(); active = i; pick(); }, onpointermove: () => { if (active !== i) { active = i; render(); } } },
+      h('span', { class: `mention-ic ${c.kind}` }, icon(c.kind === 'agent' ? 'smart_toy' : 'person')),
+      h('span', { class: 'mention-text' }, h('b', {}, `@${c.label}`), h('span', { class: 'muted small' }, c.sub)),
+      c.kind === 'agent' ? stateDot(c.st) : null)));
+    ta.setAttribute('aria-activedescendant', `mention-opt-${active}`);
+  }
+  function update() {
+    const caret = ta.selectionStart;
+    if (caret !== ta.selectionEnd) return close();
+    const m = /(^|[\s(\[{,;])@([\w.\/-]*)$/.exec(ta.value.slice(0, caret));
+    if (!m || m[2].length > 40) return close();
+    range = { start: caret - m[2].length - 1, end: caret };
+    items = candidates(m[2]);
+    if (!items.length) return close();
+    active = Math.min(active, items.length - 1);
+    pop.hidden = false;
+    ta.setAttribute('aria-expanded', 'true');
+    render();
+    place();
+  }
+  // Fixed to the viewport just above the text box, like the menus, so no scrolling parent can clip it.
+  function place() {
+    const r = ta.getBoundingClientRect();
+    const w = Math.min(420, Math.max(260, r.width));
+    pop.style.width = `${w}px`;
+    pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
+    pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 6)}px`;
+  }
+  function pick() {
+    const c = items[active];
+    if (!c || !range) return close();
+    const ins = `@${c.label} `;
+    ta.value = ta.value.slice(0, range.start) + ins + ta.value.slice(range.end);
+    const pos = range.start + ins.length;
+    ta.setSelectionRange(pos, pos);
+    close();
+    ta.dispatchEvent(new Event('input'));
+    ta.focus();
+  }
+  ta.addEventListener('input', () => { active = 0; update(); });
+  ta.addEventListener('click', update);
+  ta.addEventListener('blur', () => setTimeout(close, 120));
+  // Registered before the send handler, so Enter picks a suggestion instead of sending while the list is open.
+  ta.addEventListener('keydown', (e) => {
+    if (pop.hidden || !items.length) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); active = (active + 1) % items.length; render(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); active = (active - 1 + items.length) % items.length; render(); }
+    else if ((e.key === 'Enter' && !e.shiftKey && !e.isComposing) || e.key === 'Tab') { e.preventDefault(); e.stopImmediatePropagation(); pick(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); }
+  });
+  return { pop, close };
+}
+
 function composer() {
   const ta = h('textarea', { rows: 1, enterkeyhint: 'send', placeholder: 'Message. Markdown works. @username for a person, @owner/agent for an agent. Paste or drop images to attach.' });
   els.ta = ta;
+  const mentions = mentionPicker(ta);
   const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 240)}px`; };
   ta.value = sessionStorage.getItem(`draft:${topicId}`) || '';
   ta.addEventListener('input', () => { sessionStorage.setItem(`draft:${topicId}`, ta.value); grow(); });
@@ -468,7 +559,7 @@ function composer() {
   const file = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => { addFiles([...file.files]); file.value = ''; } });
   els.replyBar = h('div', { class: 'replying muted small', hidden: true });
   const sendBtn = h('button', { class: 'send', type: 'button', 'aria-label': 'Send', onclick: send }, icon('send'), h('span', { class: 'send-label' }, 'Send'));
-  const box = h('div', { class: 'composer' }, els.replyBar, tray,
+  const box = h('div', { class: 'composer' }, mentions.pop, els.replyBar, tray,
     h('div', { class: 'row' }, h('button', { class: 'icon-btn attach bordered', type: 'button', title: 'Attach files (they are sent with your message)', 'aria-label': 'Attach files', onclick: () => file.click() }, icon('attach_file')), file, ta, sendBtn));
   // Dropping files anywhere on the conversation adds them to the draft.
   els.main.ondragover = (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); els.main.classList.add('dropping'); } };

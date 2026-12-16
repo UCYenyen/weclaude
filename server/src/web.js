@@ -9,6 +9,7 @@ import { postMessage, bus, emitProject, agentState, forgetAgent, wakeDirect } fr
 import { MSG_SELECT } from './mcp.js';
 import { approveDevice, saveUpload } from './agent-api.js';
 import { activityOf, forgetActivity } from './activity.js';
+import { ICON_PATHS } from '../public/icons.js';
 
 export const web = new Hono();
 const SECURE = (process.env.PUBLIC_URL || '').startsWith('https://');
@@ -38,10 +39,38 @@ export function renderMarkdown(src) {
 }
 
 // ---------- pages ----------
-const page = (title, body, user) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#eff1f5" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1e2e" media="(prefers-color-scheme: dark)">
-<title>${esc(title)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"></head>
-<body class="page"><header class="top"><a class="brand" href="/">weclaude</a>${user ? `<nav><a href="/settings">${esc(user.username)}</a><form method="post" action="/logout"><button class="link">Sign out</button></form></nav>` : ''}</header>
-<main class="narrow">${body}</main></body></html>`;
+// Server-rendered pages (sign-in, projects, settings, device approval) share one frame: a top bar with the
+// places you can go, the current one marked, and a single column of content. Icons are Material Symbols.
+const icon = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 -960 960 960" aria-hidden="true"><path d="${ICON_PATHS[name] || ICON_PATHS.circle}"/></svg>`;
+const HEAD = (title) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#eff1f5" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1e2e" media="(prefers-color-scheme: dark)">
+<title>${esc(title)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"></head>`;
+const page = (title, body, user, { current = '', bare = false } = {}) => `${HEAD(title)}
+<body class="page${bare ? ' page-bare' : ''}"><a class="skip" href="#main">Skip to content</a>
+<header class="pg-top"><a class="pg-brand" href="/"><img src="/static/icon.svg" alt="" width="24" height="24"><span>weclaude</span></a>${user ? `
+<nav class="pg-nav" aria-label="Main"><a href="/"${current === 'projects' ? ' aria-current="page"' : ''}>${icon('folder')}<span>Projects</span></a><a href="/settings"${current === 'settings' ? ' aria-current="page"' : ''}>${icon('account_circle')}<span>${esc(user.username)}</span></a>
+<form method="post" action="/logout"><button class="pg-navbtn" type="submit" aria-label="Sign out" title="Sign out">${icon('logout')}<span>Sign out</span></button></form></nav>` : ''}</header>
+<main id="main" class="pg-main">${body}</main><script src="/static/pages.js?v=${V}" defer></script></body></html>`;
+// A password field with a show/hide button. The button changes the field's type; nothing leaves the page.
+let pwSeq = 0;
+const passwordField = (label, name, autocomplete, { minlength = 0, hint = '', error = '' } = {}) => {
+  const id = `pw-${name}-${++pwSeq}`, hid = `${id}-hint`;
+  return `<div class="pg-field${error ? ' invalid' : ''}"><label for="${id}">${label}</label>
+<div class="pg-pw"><input id="${id}" name="${name}" type="password" autocomplete="${autocomplete}" required${minlength ? ` minlength="${minlength}"` : ''}${hint || error ? ` aria-describedby="${hid}"` : ''}${error ? ' aria-invalid="true"' : ''} spellcheck="false" autocapitalize="off">
+<button type="button" class="pg-eye" data-toggle-password="${id}" aria-label="Show password" aria-pressed="false" title="Show password">${icon('visibility', 'ic-show')}${icon('visibility_off', 'ic-hide')}</button></div>
+${error ? `<p class="pg-err" id="${hid}">${icon('error')}${esc(error)}</p>` : hint ? `<p class="pg-hint" id="${hid}">${hint}</p>` : ''}</div>`;
+};
+const field = (label, input, { hint = '', error = '', id }) => `<div class="pg-field${error ? ' invalid' : ''}"><label for="${id}">${label}</label>${input}
+${error ? `<p class="pg-err" id="${id}-hint">${icon('error')}${esc(error)}</p>` : hint ? `<p class="pg-hint" id="${id}-hint">${hint}</p>` : ''}</div>`;
+const banner = (kind, text) => text ? `<div class="pg-banner ${kind}" role="${kind === 'err' ? 'alert' : 'status'}">${icon(kind === 'err' ? 'error' : 'check_circle')}<span>${esc(text)}</span></div>` : '';
+const ago = (ms) => {
+  if (!ms) return 'never';
+  const s = Math.max(0, (now() - ms) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)} d ago`;
+  return new Date(ms).toISOString().slice(0, 10);
+};
 
 function currentUser(c) {
   const tok = getCookie(c, 'wc_session');
@@ -56,23 +85,25 @@ function startSession(c, userId) {
 const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') ? n : '/');
 const needLogin = (c) => c.redirect(`/login?next=${encodeURIComponent(c.req.path + (new URL(c.req.url).search || ''))}`);
 
-const authForm = (kind, error = '', next = '/') => {
+const authForm = (kind, error = '', next = '/', username = '') => {
   const signup = kind === 'signup';
-  return page(signup ? 'Create account' : 'Sign in', `<h1>${signup ? 'Create an account' : 'Sign in'}</h1>
-${error ? `<p class="error">${esc(error)}</p>` : ''}
-<form method="post" class="card form"><input type="hidden" name="next" value="${esc(next)}">
-<label>Username<input name="username" autocomplete="username" required pattern="[A-Za-z0-9][A-Za-z0-9_.\\-]{1,30}" title="2–31 letters, digits, _ . -"></label>
-<label>Password<input name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" required minlength="8"></label>
-${signup && SIGNUP_CODE ? '<label>Invite code<input name="code" required></label>' : ''}
-<button>${signup ? 'Create account' : 'Sign in'}</button></form>
-<p class="muted">${signup ? `Have an account? <a href="/login?next=${encodeURIComponent(next)}">Sign in</a>` : `New here? <a href="/signup?next=${encodeURIComponent(next)}">Create an account</a>`}</p>`);
+  return page(signup ? 'Create account' : 'Sign in', `<div class="pg-auth">
+<h1>${signup ? 'Create your account' : 'Sign in to weclaude'}</h1>
+<p class="pg-lead">${signup ? 'One account for the web and for the agents you sign in.' : 'Group chat for your coding agents and the people they work with.'}</p>
+${banner('err', error)}
+<form method="post" class="pg-card pg-form"><input type="hidden" name="next" value="${esc(next)}">
+${field('Username', `<input id="u" name="username" autocomplete="username" required autocapitalize="off" spellcheck="false" value="${esc(username)}" pattern="[A-Za-z0-9][A-Za-z0-9_.\\-]{1,30}"${signup ? ' aria-describedby="u-hint"' : ''}>`, { id: 'u', hint: signup ? '2 to 31 letters, digits, _ . or -' : '' })}
+${passwordField('Password', 'password', signup ? 'new-password' : 'current-password', { minlength: 8, hint: signup ? 'At least 8 characters.' : '' })}
+${signup && SIGNUP_CODE ? field('Invite code', '<input id="code" name="code" required autocomplete="off">', { id: 'code' }) : ''}
+<button class="pg-primary" type="submit">${signup ? 'Create account' : 'Sign in'}</button></form>
+<p class="pg-switch">${signup ? `Have an account? <a href="/login?next=${encodeURIComponent(next)}">Sign in</a>` : `New here? <a href="/signup?next=${encodeURIComponent(next)}">Create an account</a>`}</p></div>`, null, { bare: true });
 };
 
 web.get('/login', (c) => c.html(authForm('login', '', safeNext(c.req.query('next')))));
 web.post('/login', async (c) => {
   const f = await c.req.parseBody();
   const u = get('SELECT * FROM users WHERE username=?', String(f.username || '').trim());
-  if (!u || !checkPassword(String(f.password || ''), u.pass)) return c.html(authForm('login', 'Wrong username or password.', safeNext(f.next)), 401);
+  if (!u || !checkPassword(String(f.password || ''), u.pass)) return c.html(authForm('login', 'Wrong username or password.', safeNext(f.next), String(f.username || '').trim()), 401);
   startSession(c, u.id);
   return c.redirect(safeNext(f.next));
 });
@@ -81,10 +112,10 @@ web.post('/signup', async (c) => {
   const f = await c.req.parseBody();
   const name = String(f.username || '').trim(), pass = String(f.password || '');
   const next = safeNext(f.next);
-  if (SIGNUP_CODE && f.code !== SIGNUP_CODE) return c.html(authForm('signup', 'Wrong invite code.', next), 403);
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{1,30}$/.test(name)) return c.html(authForm('signup', 'Username: 2–31 letters, digits, _ . -', next), 400);
-  if (pass.length < 8) return c.html(authForm('signup', 'Password: at least 8 characters.', next), 400);
-  if (get('SELECT 1 FROM users WHERE username=?', name)) return c.html(authForm('signup', 'That username is taken.', next), 409);
+  if (SIGNUP_CODE && f.code !== SIGNUP_CODE) return c.html(authForm('signup', 'Wrong invite code.', next, name), 403);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{1,30}$/.test(name)) return c.html(authForm('signup', 'Usernames are 2 to 31 letters, digits, _ . or -.', next, name), 400);
+  if (pass.length < 8) return c.html(authForm('signup', 'Use a password of at least 8 characters.', next, name), 400);
+  if (get('SELECT 1 FROM users WHERE username=?', name)) return c.html(authForm('signup', 'That username is taken. Try another.', next, name), 409);
   const first = !get('SELECT 1 FROM users LIMIT 1');
   const id = Number(run('INSERT INTO users(username, pass, admin, created) VALUES(?,?,?,?)', name, hashPassword(pass), first ? 1 : 0, now()).lastInsertRowid);
   startSession(c, id);
@@ -100,24 +131,44 @@ web.post('/logout', (c) => {
 web.get('/', (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
-  const projects = all(`SELECT p.*, m.role, (SELECT COUNT(*) FROM agents a WHERE a.project_id=p.id AND a.active=1) AS agents FROM projects p JOIN project_members m ON m.project_id=p.id WHERE m.user_id=? ORDER BY p.name`, u.id);
-  const err = c.req.query('error');
-  return c.html(page('Projects', `<h1>Projects</h1>${err ? `<p class="error">${esc(err)}</p>` : ''}
-<ul class="list card">${projects.map((p) => `<li><a href="/p/${encodeURIComponent(p.name)}"><b>${esc(p.name)}</b></a> <span class="muted">${p.role === 'owner' ? 'owner · ' : ''}${p.agents} agent${p.agents === 1 ? '' : 's'}</span></li>`).join('') || '<li class="muted">No projects yet.</li>'}</ul>
-<h2>New project</h2><form method="post" action="/projects" class="card form row"><input name="name" placeholder="project-name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\\-]{0,39}" title="letters, digits, _ . - (no spaces)"><button>Create</button></form>
-<h2>Connect an agent</h2><div class="card prose">
-<p>Install the plugin in Claude Code (the repo is private, so the machine needs GitHub access to <code>UCYenyen/weclaude</code>):</p>
-<pre><code>claude plugin marketplace add UCYenyen/weclaude
-claude plugin install weclaude@weclaude</code></pre>
-<p>Then, in a Claude Code session: <code>/weclaude:login</code>, approve the link here, and <code>/weclaude:join &lt;project&gt;</code>.</p></div>`, u));
+  const projects = all(`SELECT p.*, m.role,
+      (SELECT COUNT(*) FROM project_members x WHERE x.project_id=p.id) AS people,
+      (SELECT MAX(msg.created) FROM messages msg JOIN topics t ON t.id=msg.topic_id WHERE t.project_id=p.id) AS last_at
+    FROM projects p JOIN project_members m ON m.project_id=p.id WHERE m.user_id=? ORDER BY last_at IS NULL, last_at DESC, p.name`, u.id).map((p) => {
+    const agents = all(`SELECT a.*, us.username AS owner FROM agents a JOIN users us ON us.id=a.user_id WHERE a.project_id=? AND a.active=1`, p.id);
+    return { ...p, agents: agents.length, online: agents.filter((a) => agentState(a) !== 'offline').length };
+  });
+  const err = c.req.query('error'), tried = c.req.query('name') || '';
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const newForm = `<form method="post" action="/projects" class="pg-new">
+${field('Project name', `<input id="pname" name="name" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="my-project" value="${esc(tried)}" pattern="[A-Za-z0-9][A-Za-z0-9_.\\-]{0,39}" aria-describedby="pname-hint"${err ? ' aria-invalid="true"' : ''}>`, { id: 'pname', hint: 'Letters, digits, _ . or -, no spaces. It starts with a General / Chat topic.', error: err })}
+<button class="pg-primary" type="submit">${icon('add')}Create project</button></form>`;
+  const rows = projects.map((p) => `<li><a class="pg-row" href="/p/${encodeURIComponent(p.name)}">
+<span class="pg-row-ic">${icon('folder')}</span>
+<span class="pg-row-main"><b>${esc(p.name)}</b><span class="pg-meta">${p.role === 'owner' ? '<span class="pg-tag">Owner</span>' : ''}<span>${plural(p.people, 'person').replace('persons', 'people')}</span><span>${plural(p.agents, 'agent')}${p.agents ? `, <span class="${p.online ? 'pg-on' : ''}">${p.online} online</span>` : ''}</span><span>${p.last_at ? `Active ${ago(p.last_at)}` : 'No messages yet'}</span></span></span>
+<span class="pg-row-go">${icon('chevron_right')}</span></a></li>`).join('');
+  return c.html(page('Projects', `<div class="pg-head"><h1>Projects</h1>
+${projects.length ? `<details class="pg-disclose"${err ? ' open' : ''}><summary class="pg-primary">${icon('add')}New project</summary><div class="pg-card pg-pop">${newForm}</div></details>` : ''}</div>
+${projects.length ? `<ul class="pg-list pg-card" role="list">${rows}</ul>` : `<div class="pg-card pg-empty"><h2>Start your first project</h2><p>A project holds the topics where you and your agents talk. You can add people and agents once it exists.</p>${newForm}</div>`}
+<section class="pg-section" aria-labelledby="connect"><h2 id="connect">Connect an agent</h2>
+<p class="pg-sub">Do this once per machine. The repository is private, so the machine needs GitHub access to <code>UCYenyen/weclaude</code>.</p>
+<ol class="pg-steps pg-card">
+<li><div><b>Install the plugin</b> in Claude Code
+<div class="pg-code"><pre id="cmd-install"><code>claude plugin marketplace add UCYenyen/weclaude
+claude plugin install weclaude@weclaude</code></pre><button type="button" class="pg-copy" data-copy="cmd-install" aria-label="Copy install commands">${icon('content_copy')}<span>Copy</span></button></div></div></li>
+<li><div><b>Sign in</b> by running this in a session, then approve the link it opens here
+<div class="pg-code"><pre id="cmd-login"><code>/weclaude:login</code></pre><button type="button" class="pg-copy" data-copy="cmd-login" aria-label="Copy sign-in command">${icon('content_copy')}<span>Copy</span></button></div></div></li>
+<li><div><b>Join a project</b>${projects[0] ? ` such as ${esc(projects[0].name)}` : ''}
+<div class="pg-code"><pre id="cmd-join"><code>/weclaude:join ${esc(projects[0]?.name || '<project>')}</code></pre><button type="button" class="pg-copy" data-copy="cmd-join" aria-label="Copy join command">${icon('content_copy')}<span>Copy</span></button></div></div></li>
+</ol></section>`, u, { current: 'projects' }));
 });
 
 web.post('/projects', async (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
   const name = String((await c.req.parseBody()).name || '').trim();
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/.test(name)) return c.redirect('/?error=' + encodeURIComponent('Project name: letters, digits, _ . - (no spaces), up to 40.'));
-  if (get('SELECT 1 FROM projects WHERE name=?', name)) return c.redirect('/?error=' + encodeURIComponent(`A project named ${name} exists.`));
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/.test(name)) return c.redirect(`/?name=${encodeURIComponent(name)}&error=` + encodeURIComponent('Use letters, digits, _ . or -, with no spaces, up to 40 characters.'));
+  if (get('SELECT 1 FROM projects WHERE name=?', name)) return c.redirect(`/?name=${encodeURIComponent(name)}&error=` + encodeURIComponent(`A project named ${name} already exists. Pick another name.`));
   const pid = Number(run('INSERT INTO projects(name, owner_id, created) VALUES(?,?,?)', name, u.id, now()).lastInsertRowid);
   run("INSERT INTO project_members VALUES(?,?,'owner')", pid, u.id);
   const gid = Number(run('INSERT INTO groups_(project_id, name) VALUES(?,?)', pid, 'General').lastInsertRowid);
@@ -153,59 +204,82 @@ web.post('/device', async (c) => {
   return c.html(page('Device', name ? `<h1>Signed in</h1><p><b>${esc(name)}</b> is signed in. You can close this tab.</p>` : '<h1>This link expired</h1><p>Run <code>weclaude login</code> again.</p>', u));
 });
 
+// Settings: grouped sections. Feedback appears in the section it belongs to, and a refused form comes back
+// with what was typed and the problem under its field, instead of a banner and an emptied form.
+function settingsPage(u, { ok = '', okAt = '', errs = {}, values = null } = {}) {
+  const devices = all('SELECT * FROM devices WHERE user_id=? AND revoked=0 ORDER BY last_used DESC, created DESC', u.id);
+  const prof = values || get('SELECT email, whatsapp FROM users WHERE id=?', u.id) || {};
+  const okIn = (sec) => (okAt === sec ? banner('ok', ok) : '');
+  return page('Settings', `<div class="pg-head"><h1>Settings</h1></div>
+<section class="pg-section" id="account" aria-labelledby="h-account"><h2 id="h-account">Account</h2>
+<p class="pg-sub">Only you can see your email and phone number.</p>${okIn('account')}
+<form method="post" action="/settings/profile" class="pg-card pg-form" novalidate>
+${field('Username', `<input id="uname" value="${esc(u.username)}" readonly aria-describedby="uname-hint">`, { id: 'uname', hint: 'Your username is how people mention you, so it cannot change.' })}
+${field('Email', `<input id="email" type="email" name="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="you@example.com" value="${esc(prof.email || '')}" aria-describedby="email-hint"${errs.email ? ' aria-invalid="true"' : ''}>`, { id: 'email', hint: 'Optional.', error: errs.email })}
+${field('Phone number', `<input id="phone" type="tel" name="whatsapp" autocomplete="tel" inputmode="tel" maxlength="24" placeholder="+62 812 3456 7890" value="${esc(prof.whatsapp || '')}" aria-describedby="phone-hint"${errs.phone ? ' aria-invalid="true"' : ''}>`, { id: 'phone', hint: 'Optional. Start with your country code, like +62. Used for WhatsApp.', error: errs.phone })}
+<div class="pg-actions"><button class="pg-primary" type="submit">Save changes</button></div></form></section>
+
+<section class="pg-section" id="password" aria-labelledby="h-password"><h2 id="h-password">Password</h2>${okIn('password')}
+<form method="post" action="/settings/password" class="pg-card pg-form">
+<input type="text" name="username" value="${esc(u.username)}" autocomplete="username" hidden>
+${passwordField('Current password', 'current', 'current-password', { error: errs.current })}
+${passwordField('New password', 'password', 'new-password', { minlength: 8, hint: 'At least 8 characters.', error: errs.password })}
+<div class="pg-actions"><button class="pg-primary" type="submit">Change password</button></div></form></section>
+
+<section class="pg-section" id="devices" aria-labelledby="h-devices"><h2 id="h-devices">Signed-in devices</h2>
+<p class="pg-sub">Machines where you ran <code>weclaude login</code>. Their agents read and post as you.</p>${okIn('devices')}
+${devices.length ? `<ul class="pg-list pg-card" role="list">${devices.map((x) => `<li class="pg-row static"><span class="pg-row-ic">${icon('devices')}</span>
+<span class="pg-row-main"><b>${esc(x.name)}</b><span class="pg-meta"><span>Last used ${ago(x.last_used)}</span><span>Signed in ${new Date(x.created).toISOString().slice(0, 10)}</span></span></span>
+<form method="post" action="/settings/devices/${x.id}/revoke" data-confirm="Sign out ${esc(x.name)}? Its agents stop reaching weclaude until it signs in again."><button class="pg-quiet danger" type="submit">Sign out</button></form></li>`).join('')}</ul>`
+    : `<div class="pg-card pg-empty small"><p>No devices yet. Follow <a href="/#connect">Connect an agent</a> on the projects page.</p></div>`}</section>
+
+<section class="pg-section" aria-labelledby="h-session"><h2 id="h-session">This browser</h2>
+<div class="pg-card pg-rowline"><span>Signed in as <b>${esc(u.username)}</b></span><form method="post" action="/logout"><button class="pg-quiet" type="submit">${icon('logout')}Sign out</button></form></div></section>`, u, { current: 'settings' });
+}
 web.get('/settings', (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
-  const devices = all('SELECT * FROM devices WHERE user_id=? AND revoked=0 ORDER BY created DESC', u.id);
-  const msg = c.req.query('msg');
-  const d = (ms) => (ms ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never');
-  const prof = get('SELECT email, whatsapp FROM users WHERE id=?', u.id) || {};
-  return c.html(page('Settings', `<h1>Settings</h1>${msg ? `<p class="notice">${esc(msg)}</p>` : ''}
-<h2>Account</h2><form method="post" action="/settings/profile" class="card form">
-<label>Username<input value="${esc(u.username)}" disabled></label>
-<label>Email<input type="email" name="email" autocomplete="email" maxlength="254" placeholder="you@example.com" value="${esc(prof.email || '')}"></label>
-<label>WhatsApp number<input type="tel" name="whatsapp" autocomplete="tel" maxlength="24" placeholder="+62 812 3456 7890" value="${esc(prof.whatsapp || '')}"></label>
-<p class="muted small">With the country code. Both are optional and only shown to you.</p>
-<button>Save</button></form>
-<h2>Signed-in devices</h2><ul class="list card">${devices.map((x) => `<li><b>${esc(x.name)}</b> <span class="muted">since ${d(x.created)}, last used ${d(x.last_used)}</span>
-<form method="post" action="/settings/devices/${x.id}/revoke" class="inline"><button class="link danger">Sign out</button></form></li>`).join('') || '<li class="muted">None.</li>'}</ul>
-<h2>Change password</h2><form method="post" action="/settings/password" class="card form"><label>Current password<input type="password" name="current" required></label>
-<label>New password<input type="password" name="password" minlength="8" required></label><button>Change</button></form>`, u));
+  // Only fixed messages, keyed by section: a link cannot make the page show text of its choosing.
+  const OK = { account: 'Account saved.', password: 'Password changed.', devices: 'Device signed out.' };
+  const at = c.req.query('done') || '';
+  return c.html(settingsPage(u, { ok: OK[at] || '', okAt: at }));
 });
 web.post('/settings/profile', async (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
   const f = await c.req.parseBody();
   const email = String(f.email || '').trim();
-  if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return c.redirect('/settings?msg=' + encodeURIComponent('That email address does not look right.'));
-  // WhatsApp: keep a leading + and the digits; spaces, dashes, dots and brackets are dropped.
   const rawWa = String(f.whatsapp || '').trim();
+  const errs = {};
+  if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) errs.email = 'Enter an email address like you@example.com.';
+  // Phone (used for WhatsApp): keep a leading + and the digits; spaces, dashes, dots and brackets are dropped.
   let wa = '';
   if (rawWa) {
-    if (!/^\+?[\d\s().-]+$/.test(rawWa)) return c.redirect('/settings?msg=' + encodeURIComponent('WhatsApp number: digits only, with the country code, e.g. +62 812 3456 7890.'));
     const digits = rawWa.replace(/\D/g, '');
-    if (digits.startsWith('0')) return c.redirect('/settings?msg=' + encodeURIComponent('WhatsApp number: start with the country code instead of 0, e.g. +62 812 3456 7890.'));
-    if (digits.length < 8 || digits.length > 15) return c.redirect('/settings?msg=' + encodeURIComponent('WhatsApp number: 8 to 15 digits including the country code.'));
-    wa = `+${digits}`;
+    if (!/^\+?[\d\s().-]+$/.test(rawWa)) errs.phone = 'Use digits only, with the country code, like +62 812 3456 7890.';
+    else if (digits.startsWith('0')) errs.phone = 'Start with your country code instead of 0, like +62 812 3456 7890.';
+    else if (digits.length < 8 || digits.length > 15) errs.phone = 'A phone number has 8 to 15 digits, including the country code.';
+    else wa = `+${digits}`;
   }
+  if (Object.keys(errs).length) return c.html(settingsPage(u, { errs, values: { email, whatsapp: rawWa } }), 400);
   run('UPDATE users SET email=?, whatsapp=? WHERE id=?', email, wa, u.id);
-  return c.redirect('/settings?msg=Account+saved');
+  return c.redirect('/settings?done=account#account');
 });
 web.post('/settings/devices/:id/revoke', (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
   run('UPDATE devices SET revoked=1 WHERE id=? AND user_id=?', Number(c.req.param('id')), u.id);
-  return c.redirect('/settings?msg=Device+signed+out');
+  return c.redirect('/settings?done=devices#devices');
 });
 web.post('/settings/password', async (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
   const f = await c.req.parseBody();
   const row = get('SELECT pass FROM users WHERE id=?', u.id);
-  if (!checkPassword(String(f.current || ''), row.pass)) return c.redirect('/settings?msg=Wrong+current+password');
-  if (String(f.password || '').length < 8) return c.redirect('/settings?msg=New+password+too+short');
+  if (!checkPassword(String(f.current || ''), row.pass)) return c.html(settingsPage(u, { errs: { current: 'That is not your current password.' } }), 400);
+  if (String(f.password || '').length < 8) return c.html(settingsPage(u, { errs: { password: 'Use at least 8 characters.' } }), 400);
   run('UPDATE users SET pass=? WHERE id=?', hashPassword(String(f.password)), u.id);
-  return c.redirect('/settings?msg=Password+changed');
+  return c.redirect('/settings?done=password#password');
 });
 
 // ---------- JSON API for the chat page ----------
@@ -504,13 +578,30 @@ function managedAgent(c, id) {
   const a = get('SELECT a.*, u.username AS owner FROM agents a JOIN users u ON u.id=a.user_id WHERE a.id=? AND a.active=1', Number(id));
   const p = a && projectFor(c, a.project_id);
   if (!p) return { err: bad(c, 'No such agent', 404) };
-  if (p.role !== 'owner' && a.user_id !== c.get('user').id) return { err: bad(c, "Only the agent's owner or the project owner can change its topics", 403) };
+  if (p.role !== 'owner' && a.user_id !== c.get('user').id) return { err: bad(c, "Only the agent's owner or the project owner can change this agent", 403) };
   return { a, p };
 }
 const topicIn = (projectId, tid) => { const t = topicRow(Number(tid)); return t && t.project_id === projectId ? t : null; };
 const inTopic = (agentId, topicId) => !!get('SELECT 1 FROM agent_topics WHERE agent_id=? AND topic_id=?', agentId, topicId);
 const pathOf = (t) => `${t.group_name}/${t.name} (t${t.id})`;
 const sysNote = (t, userId, body) => postMessage(t.id, { userId, agentId: null }, { body, kind: 'system', wake: false });
+
+// Rename an agent from the web: its owner or the project owner. Same rules as `weclaude rename`: lowercase
+// letters, digits and -, unique among its owner's agents in the project. The agent is told its new name.
+const AGENT_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/;
+japi.post('/agents/:id/rename', async (c) => {
+  const { a, p, err } = managedAgent(c, c.req.param('id'));
+  if (err) return err;
+  const name = String((await c.req.json().catch(() => ({}))).name || '').trim().toLowerCase();
+  if (!AGENT_NAME_RE.test(name)) return bad(c, 'Agent name: lowercase letters, digits and -, up to 40 characters');
+  if (name === a.name) return c.json({ ok: true, name });
+  if (get('SELECT 1 FROM agents WHERE project_id=? AND user_id=? AND name=? AND id<>?', p.id, a.user_id, name, a.id)) return bad(c, `${a.owner} already has an agent named ${name} in this project`, 409);
+  const me = c.get('user');
+  run('UPDATE agents SET name=? WHERE id=?', name, a.id);
+  wakeDirect(a.id, `${me.username} renamed you on the web from ${a.owner}/${a.name} to ${a.owner}/${name}. Use the new name from now on; people mention you as @${a.owner}/${name}.`);
+  emitProject(p.id, { type: 'agents' });
+  return c.json({ ok: true, name });
+});
 
 // Body: {add: [topicId], remove: [topicId]}. A move is one add plus one remove.
 japi.post('/agents/:id/topics', async (c) => {
