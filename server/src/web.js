@@ -50,9 +50,13 @@ const HEAD = (title) => `<!doctype html><html lang="en"><head><meta charset="utf
 <title>${esc(title)} · weclaude</title><link rel="stylesheet" href="/static/app.css?v=${V}"><link rel="icon" href="/static/icon.svg"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/static/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="weclaude"></head>`;
 const page = (title, body, user, { current = '', bare = false } = {}) => `${HEAD(title)}
 <body class="page${bare ? ' page-bare' : ''}"><a class="skip" href="#main">Skip to content</a>
-<header class="pg-top"><a class="pg-brand" href="/"><img src="/static/icon.svg" alt="" width="24" height="24"><span>weclaude</span></a>${user ? `
-<nav class="pg-nav" aria-label="Main"><a href="/"${current === 'projects' ? ' aria-current="page"' : ''}>${icon('folder')}<span>Projects</span></a><a href="/friends"${current === 'friends' ? ' aria-current="page"' : ''}>${icon('group')}<span>Friends</span>${(() => { const n = incomingCount(user.id); return n ? `<span class="pg-badge" aria-label="${n} friend request${n === 1 ? '' : 's'}">${n}</span>` : ''; })()}</a>${(() => { const n = get('SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND seen=0', user.id).n; return `<a href="/notifications" class="pg-bell"${current === 'notifications' ? ' aria-current="page"' : ''} aria-label="Notifications${n ? `, ${n} new` : ''}" title="Notifications">${icon('notifications')}${n ? `<span class="pg-badge">${n > 99 ? '99+' : n}</span>` : ''}</a>`; })()}<a href="/settings"${current === 'settings' ? ' aria-current="page"' : ''}>${icon('account_circle')}<span>${esc(user.username)}</span></a>
-<form method="post" action="/logout"><button class="pg-navbtn" type="submit" aria-label="Sign out" title="Sign out">${icon('logout')}<span>Sign out</span></button></form></nav>` : ''}</header>
+<header class="pg-top"><div class="pg-top-in"><a class="pg-brand" href="/"><img src="/static/icon.svg" alt="" width="24" height="24"><span>weclaude</span></a>${user ? `
+<nav class="pg-nav" aria-label="Main"><a href="/"${current === 'projects' ? ' aria-current="page"' : ''}>${icon('folder')}<span>Projects</span></a><a href="/friends"${current === 'friends' ? ' aria-current="page"' : ''}>${icon('group')}<span>Friends</span>${(() => { const n = incomingCount(user.id); return n ? `<span class="pg-badge" aria-label="${n} friend request${n === 1 ? '' : 's'}">${n}</span>` : ''; })()}</a></nav>
+<div class="pg-tools">${(() => { const n = get('SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND seen=0', user.id).n; return `<a href="/notifications" class="pg-bell"${current === 'notifications' ? ' aria-current="page"' : ''} aria-label="Notifications${n ? `, ${n} new` : ''}" title="Notifications">${icon('notifications')}${n ? `<span class="pg-badge">${n > 99 ? '99+' : n}</span>` : ''}</a>`; })()}
+<details class="pg-acct"><summary aria-label="Account: ${esc(user.username)}"${current === 'settings' ? ' class="current"' : ''}>${avatarHtml(user.username)}<span class="pg-acct-name">${esc(user.username)}</span>${icon('expand_more', 'pg-caret')}</summary>
+<div class="pg-acct-menu" role="menu"><div class="pg-acct-who">Signed in as <b>${esc(user.username)}</b></div>
+<a role="menuitem" href="/settings">${icon('settings')}Settings</a><a role="menuitem" href="/notifications">${icon('notifications')}Notifications</a>
+<form method="post" action="/logout"><button role="menuitem" type="submit">${icon('logout')}Sign out</button></form></div></details></div>` : ''}</div></header>
 <main id="main" class="pg-main">${body}</main><script src="/static/pages.js?v=${V}" defer></script></body></html>`;
 // A password field with a show/hide button. The button changes the field's type; nothing leaves the page.
 let pwSeq = 0;
@@ -349,23 +353,32 @@ function friendAction(me, other) {
 }
 const avatarHtml = (name) => `<span class="pg-av" style="--av:${['#dc8a78', '#dd7878', '#ea76cb', '#8839ef', '#d20f39', '#e64553', '#fe640b', '#df8e1d', '#40a02b', '#179299', '#04a5e5', '#209fb5', '#1e66f5', '#7287fd'][[...String(name)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7) % 14]}" aria-hidden="true">${esc(String(name).slice(0, 1).toUpperCase())}</span>`;
 
+// People you share a project with who are not friends and have no pending request either way.
+const suggestionsFor = (me) => all(`SELECT u.id, u.username, COUNT(DISTINCT a.project_id) AS shared FROM project_members a
+  JOIN project_members b ON b.project_id=a.project_id AND b.user_id<>a.user_id JOIN users u ON u.id=b.user_id
+  WHERE a.user_id=? AND NOT EXISTS (SELECT 1 FROM friends f WHERE (f.user_id=? AND f.friend_id=u.id) OR (f.user_id=u.id AND f.friend_id=?))
+  GROUP BY u.id ORDER BY shared DESC, u.username COLLATE NOCASE LIMIT 12`, me, me, me);
 function friendsPage(u, { err = '', ok = '', typed = '' } = {}) {
-  const friends = friendsOf(u.id), inc = incomingOf(u.id), out = outgoingOf(u.id);
+  const friends = friendsOf(u.id), inc = incomingOf(u.id), out = outgoingOf(u.id), sugg = suggestionsFor(u.id);
   const row = (x, actions, meta) => `<li class="pg-row static">${avatarHtml(x.username)}<span class="pg-row-main"><b>${esc(x.username)}</b><span class="pg-meta">${meta}</span></span><span class="pg-row-actions">${actions}</span></li>`;
-  const form = (action, label, cls, confirmText = '') => `<form method="post" action="${action}"${confirmText ? ` data-confirm="${esc(confirmText)}"` : ''}><button class="${cls}" type="submit">${label}</button></form>`;
-  const shared = (x) => { const m = mutualProjects(u.id, x.id); return m.length ? `${m.length} shared project${m.length === 1 ? '' : 's'}` : 'No shared projects yet'; };
-  return page('Friends', `<div class="pg-head"><h1>Friends</h1></div>
-<section class="pg-section first" aria-labelledby="h-add"><h2 id="h-add">Add a friend</h2>
-<p class="pg-sub">Friends can be added to your projects in one tap. You can also add people from their profile in a chat.</p>${banner('ok', ok)}
-<form method="post" action="/friends/add" class="pg-card pg-form pg-inline-form">
-${field('Username', `<input id="fname" name="username" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="their-username" value="${esc(typed)}" aria-describedby="fname-hint"${err ? ' aria-invalid="true"' : ''}>`, { id: 'fname', error: err, hint: 'The name they sign in with.' })}
-<button class="pg-primary" type="submit">${icon('person_add')}Send request</button></form></section>
-${inc.length ? `<section class="pg-section" aria-labelledby="h-in"><h2 id="h-in">Requests for you <span class="pg-count">${inc.length}</span></h2><ul class="pg-list pg-card" role="list">${inc.map((x) => row(x,
-  `${form(`/friends/${encodeURIComponent(x.username)}/accept`, `${icon('check')}Accept`, 'pg-primary small')}${form(`/friends/${encodeURIComponent(x.username)}/remove`, 'Decline', 'pg-quiet')}`, `Asked ${ago(x.created)}`)).join('')}</ul></section>` : ''}
-<section class="pg-section" aria-labelledby="h-fr"><h2 id="h-fr">Your friends <span class="pg-count">${friends.length}</span></h2>
-${friends.length ? `<ul class="pg-list pg-card" role="list">${friends.map((x) => row(x, form(`/friends/${encodeURIComponent(x.username)}/remove`, 'Remove', 'pg-quiet danger', `Remove ${x.username} from your friends?`), shared(x))).join('')}</ul>`
-    : '<div class="pg-card pg-empty small"><p>No friends yet. Send a request above, or open someone’s profile in a chat.</p></div>'}</section>
-${out.length ? `<section class="pg-section" aria-labelledby="h-out"><h2 id="h-out">Waiting for them</h2><ul class="pg-list pg-card" role="list">${out.map((x) => row(x, form(`/friends/${encodeURIComponent(x.username)}/remove`, 'Cancel request', 'pg-quiet'), `Sent ${ago(x.created)}`)).join('')}</ul></section>` : ''}`, u, { current: 'friends' });
+  const form = (action, label, cls, confirmText = '', hidden = '') => `<form method="post" action="${action}"${confirmText ? ` data-confirm="${esc(confirmText)}"` : ''}>${hidden}<button class="${cls}" type="submit">${label}</button></form>`;
+  const shared = (x) => { const m = mutualProjects(u.id, x.id); return m.length ? `In ${m.slice(0, 2).map(esc).join(', ')}${m.length > 2 ? ` and ${m.length - 2} more` : ''}` : 'No shared projects yet'; };
+  return page('Friends', `<div class="pg-head"><h1>Friends</h1></div>${banner('ok', ok)}
+${inc.length ? `<section class="pg-section first" aria-labelledby="h-in"><h2 id="h-in">Requests for you <span class="pg-count">${inc.length}</span></h2><ul class="pg-list pg-card" role="list">${inc.map((x) => row(x,
+  `${form(`/friends/${encodeURIComponent(x.username)}/accept`, `${icon('check')}Accept`, 'pg-primary small')}${form(`/friends/${encodeURIComponent(x.username)}/remove`, 'Decline', 'pg-quiet small')}`, `${shared(x)} · asked ${ago(x.created)}`)).join('')}</ul></section>` : ''}
+${sugg.length ? `<section class="pg-section${inc.length ? '' : ' first'}" aria-labelledby="h-sugg"><h2 id="h-sugg">People you work with</h2>
+<p class="pg-sub">They share a project with you. Friends can be added to new projects in one tap.</p>
+<ul class="pg-list pg-card" role="list">${sugg.map((x) => row(x, form('/friends/add', `${icon('person_add')}Add friend`, 'pg-quiet small', '', `<input type="hidden" name="username" value="${esc(x.username)}">`), shared(x))).join('')}</ul></section>` : ''}
+${friends.length ? `<section class="pg-section" aria-labelledby="h-fr"><h2 id="h-fr">Your friends <span class="pg-count">${friends.length}</span></h2>
+<ul class="pg-list pg-card" role="list">${friends.map((x) => row(x, form(`/friends/${encodeURIComponent(x.username)}/remove`, 'Remove', 'pg-quiet small danger', `Remove ${x.username} from your friends?`), shared(x))).join('')}</ul></section>` : ''}
+${out.length ? `<section class="pg-section" aria-labelledby="h-out"><h2 id="h-out">Waiting for them</h2><ul class="pg-list pg-card" role="list">${out.map((x) => row(x, form(`/friends/${encodeURIComponent(x.username)}/remove`, 'Cancel request', 'pg-quiet small'), `Sent ${ago(x.created)}`)).join('')}</ul></section>` : ''}
+<section class="pg-section${inc.length || sugg.length || friends.length ? '' : ' first'}" aria-labelledby="h-add"><h2 id="h-add">Add by username</h2>
+${!friends.length && !sugg.length ? '<p class="pg-sub">You have no friends here yet. Ask someone for their weclaude username, or open their profile in a chat.</p>' : ''}
+<form method="post" action="/friends/add" class="pg-card pg-form">
+<div class="pg-field${err ? ' invalid' : ''}"><label for="fname">Username</label>
+<div class="pg-addrow"><div class="pg-at"><span aria-hidden="true">@</span><input id="fname" name="username" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="username" value="${esc(typed)}" aria-describedby="fname-hint"${err ? ' aria-invalid="true"' : ''}></div>
+<button class="pg-primary" type="submit">${icon('person_add')}Send request</button></div>
+${err ? `<p class="pg-err" id="fname-hint">${icon('error')}${esc(err)}</p>` : '<p class="pg-hint" id="fname-hint">The name they sign in with.</p>'}</div></form></section>`, u, { current: 'friends' });
 }
 web.get('/friends', (c) => {
   const u = currentUser(c);

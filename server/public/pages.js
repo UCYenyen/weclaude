@@ -113,3 +113,10 @@ for (const r of document.querySelectorAll('input[name="agent-app"]')) {
   if (localStorage.getItem('weclaude.agentApp') === r.value) r.checked = true;
   r.addEventListener('change', () => localStorage.setItem('weclaude.agentApp', r.value));
 }
+
+// Account menu: close on a click elsewhere or Escape, and return focus to its button.
+const acct = document.querySelector('.pg-acct');
+if (acct) {
+  document.addEventListener('pointerdown', (e) => { if (acct.open && !acct.contains(e.target)) acct.open = false; });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && acct.open) { acct.open = false; acct.querySelector('summary').focus(); } });
+}
