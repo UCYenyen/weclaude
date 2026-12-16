@@ -29,13 +29,18 @@ CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY, project_id INTEGER REF
 CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, project_id INTEGER, topic_id INTEGER, seqs TEXT, ranked TEXT, idx INTEGER DEFAULT 0, assigned_at INTEGER, objected INTEGER DEFAULT 0, done INTEGER DEFAULT 0, created INTEGER);
 CREATE TABLE IF NOT EXISTS skills(id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE, name TEXT, description TEXT, body TEXT, updated INTEGER, UNIQUE(project_id, name));
 CREATE TABLE IF NOT EXISTS skill_files(skill_id INTEGER REFERENCES skills(id) ON DELETE CASCADE, path TEXT, content TEXT, PRIMARY KEY(skill_id, path));
+CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY, agent_id INTEGER REFERENCES agents(id) ON DELETE CASCADE, project_id INTEGER, topic_id INTEGER, start INTEGER, end INTEGER, steps INTEGER);
+CREATE INDEX IF NOT EXISTS turns_project ON turns(project_id, end);
+CREATE TABLE IF NOT EXISTS approvals(id INTEGER PRIMARY KEY, agent_id INTEGER REFERENCES agents(id) ON DELETE CASCADE, project_id INTEGER, tool TEXT, detail TEXT, created INTEGER, decided INTEGER, decision TEXT, decided_by INTEGER, message TEXT);
+CREATE TABLE IF NOT EXISTS github(project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, secret TEXT, topic_id INTEGER, created INTEGER, last_event INTEGER);
+CREATE TABLE IF NOT EXISTS reactions(topic_id INTEGER REFERENCES topics(id) ON DELETE CASCADE, seq INTEGER, kind TEXT, who INTEGER, emoji TEXT, created INTEGER, PRIMARY KEY(topic_id, seq, kind, who, emoji));
 CREATE TABLE IF NOT EXISTS friends(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, friend_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, status TEXT NOT NULL DEFAULT 'pending', created INTEGER, accepted INTEGER, PRIMARY KEY(user_id, friend_id));
 CREATE TABLE IF NOT EXISTS push_subs(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, endpoint TEXT UNIQUE NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, ua TEXT, created INTEGER, last_ok INTEGER);
 CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, project_id INTEGER, topic_id INTEGER, seq INTEGER, text TEXT, created INTEGER, seen INTEGER DEFAULT 0);
 `);
 
 // Columns added after the first release: added in place on existing databases.
-for (const [table, col, type] of [['users', 'email', "TEXT DEFAULT ''"], ['users', 'whatsapp', "TEXT DEFAULT ''"], ['users', 'push_prefs', "TEXT DEFAULT '{}'"], ['notifications', 'link', 'TEXT']]) {
+for (const [table, col, type] of [['users', 'email', "TEXT DEFAULT ''"], ['users', 'whatsapp', "TEXT DEFAULT ''"], ['users', 'push_prefs', "TEXT DEFAULT '{}'"], ['notifications', 'link', 'TEXT'], ['messages', 'edited', 'INTEGER'], ['messages', 'deleted', 'INTEGER'], ['messages', 'pinned', 'INTEGER'], ['messages', 'pinned_by', 'INTEGER'], ['agents', 'web_approval', 'INTEGER DEFAULT 0']]) {
   if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
 }
 

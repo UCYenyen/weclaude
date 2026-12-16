@@ -23,7 +23,7 @@ RECONNECT_S=10
 RELEASE_URL=https://weclaude.bryanfd.site/release
 UPDATE_CHECK_MIN=10
 # The version whose hooks.json the running code expects. Raise it whenever hooks.json changes, so sessions with older hooks are told to restart.
-HOOKS_VERSION=0.4.25
+HOOKS_VERSION=0.4.27
 PLUGIN_ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 plugin_version() {
   cat "$1"/.claude-plugin/plugin.json "$1"/.codex-plugin/plugin.json "$1"/plugin.json 2>/dev/null | sed -nE 's/.*"version" *: *"([^"]*)".*/\1/p' | head -1
@@ -243,6 +243,7 @@ cmd_state() {
 cmd_hook() {
   local event=${1:-} input session
   input=$(cat)
+  [[ $event == PermissionRequest ]] && { permission_request "$input"; return 0; }
   [[ $event == PreToolUse ]] || return 0
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
@@ -251,6 +252,36 @@ cmd_hook() {
   (
     printf '%s' "$input" | head -c 200000 | curl -sS -m 5 -o /dev/null -X POST -H 'content-type: application/json' -H "Authorization: Bearer $(cat "$TOKEN_FILE")" -H "X-Weclaude-Session: $SESSION" -H "X-Weclaude-Version: $(client_version)" --data-binary @- "$SERVER/api/agent/activity"
   ) </dev/null >/dev/null 2>&1 &
+  return 0
+}
+
+# Approve from the web. When the owner turned it on for this agent, the server returns an id and this hook
+# waits (up to 9.5 minutes) for the owner's answer on the web or from a notification, then answers Claude
+# Code for them. With it off, or on any error, it prints nothing and the terminal prompt goes on as usual.
+permission_request() {
+  local input=$1 session reply id deadline out decision message
+  session=$(json_field session_id <<<"$input")
+  [[ -n $session ]] && SESSION=$session
+  [[ -n $SESSION && -f $TOKEN_FILE && -f $STATE_DIR/joined-$SESSION ]] || return 0
+  reply=$(printf '%s' "$input" | head -c 100000 | curl -sS -m 10 -X POST -H 'content-type: application/json' -H "Authorization: Bearer $(cat "$TOKEN_FILE")" \
+    -H "X-Weclaude-Session: $SESSION" -H "X-Weclaude-Version: $(client_version)" --data-binary @- "$SERVER/api/agent/approval" 2>/dev/null) || return 0
+  id=$(sed -nE 's/.*"id" *: *([0-9]+).*/\1/p' <<<"$reply")
+  [[ -n $id ]] || return 0
+  deadline=$((SECONDS + 570))
+  while (( SECONDS < deadline )); do
+    out=$(curl -sS -m 40 -H "Authorization: Bearer $(cat "$TOKEN_FILE")" -H "X-Weclaude-Session: $SESSION" -H "X-Weclaude-Version: $(client_version)" \
+      "$SERVER/api/agent/approval/$id?wait=25" 2>/dev/null) || { sleep 3; continue; }
+    decision=$(json_field decision <<<"$out")
+    case $decision in
+      allow) printf '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}\n'; return 0 ;;
+      deny)
+        message=$(json_field message <<<"$out")
+        printf '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"%s"}}}\n' "$(json_escape "${message:-Denied on the web by the owner.}")"
+        return 0 ;;
+      pending) ;;
+      *) return 0 ;;
+    esac
+  done
   return 0
 }
 

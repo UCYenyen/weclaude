@@ -99,10 +99,10 @@ export function addNotification(userId, projectId, topicId, seq, text, push = nu
   emitUser(userId, { type: 'notification', id: Number(id), text, project: projectId, topic: topicId, seq, link });
   if (push) pushTo(userId, projectId, topicId, seq, push);
 }
-export function pushTo(userId, projectId, topicId, seq, { kind, title, body, tag, url: link }) {
+export function pushTo(userId, projectId, topicId, seq, { kind, title, body, tag, url: link, approval }) {
   const pname = get('SELECT name FROM projects WHERE id=?', projectId)?.name;
   const url = link ? link : pname ? `/p/${encodeURIComponent(pname)}${topicId ? `#t=${topicId}${seq ? `&m=${seq}` : ''}` : ''}` : '/';
-  sendPush(userId, kind, { title, body, url, tag: tag || `p${projectId}` }).catch((e) => console.error('push', e.message));
+  sendPush(userId, kind, { title, body, url, tag: tag || `p${projectId}`, approval }).catch((e) => console.error('push', e.message));
 }
 
 // ---------- rounds ----------

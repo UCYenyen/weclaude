@@ -21,6 +21,8 @@ app.route('/api', api);
 // A shared file, for a signed-in device or a web session of a project member.
 app.get('/api/files/:id', (c) => {
   const user = deviceUser(c) || currentUser(c);
+  // A browser (say, a phone that scanned a release QR code) signs in first and comes back.
+  if (!user && /text\/html/.test(c.req.header('accept') || '')) return c.redirect(`/login?next=${encodeURIComponent(c.req.path)}`);
   if (!user) return c.text('Not signed in\n', 401);
   const id = Number(String(c.req.param('id')).replace(/^f/i, ''));
   const f = get('SELECT * FROM files WHERE id=?', id);

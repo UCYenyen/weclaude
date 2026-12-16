@@ -12,6 +12,11 @@ import { approveDevice, saveUpload } from './agent-api.js';
 import { activityOf, forgetActivity } from './activity.js';
 import { ICON_PATHS } from '../public/icons.js';
 import { readable } from './readable.js';
+import { EMOJIS, toggleReaction, reactionsFor } from './reactions.js';
+import { decide, pendingFor } from './approvals.js';
+import { outdated, latestVersion, updateText } from './versions.js';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import QRCode from 'qrcode';
 import { readFileSync } from 'node:fs';
 import { VAPID_PUBLIC, PUSH_KINDS, prefsOf, setPrefs, saveSubscription, removeSubscription, subscriptionsOf, sendPush } from './push.js';
 
@@ -28,7 +33,10 @@ md.use({
   renderer: {
     html: ({ text }) => esc(text),
     link({ href, title, tokens }) {
-      const inner = this.parser.parseInline(tokens);
+      let inner = this.parser.parseInline(tokens);
+      // A bare GitHub pull request, issue or commit link reads as repo#123 or repo@abc1234.
+      const gh = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(pull|issues|commit)\/([0-9a-f]{7,40}|\d+)\/?$/i.exec(href || '');
+      if (gh && (inner === href || inner === esc(href))) return `<a class="gh-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${gh[2]}${gh[3] === 'commit' ? `@${gh[4].slice(0, 7)}` : `#${gh[4]}`}</a>`;
       if (!/^(https?:|mailto:|\/|#)/i.test(href || '')) return inner;
       return `<a href="${esc(href)}"${title ? ` title="${esc(title)}"` : ''} target="_blank" rel="noopener noreferrer">${inner}</a>`;
     },
@@ -477,12 +485,14 @@ japi.get('/p/:pid/state', (c) => {
     id: g.id, name: g.name,
     topics: all('SELECT * FROM topics WHERE group_id=? ORDER BY name', g.id).map((t) => {
       const un = unread('u', u.id, t.id);
-      return { id: t.id, name: t.name, unread: un.n, mentions: un.m, last_seq: t.last_seq, summary: t.summary };
+      return { id: t.id, name: t.name, unread: un.n, mentions: un.m, last_seq: t.last_seq, summary: t.summary, pins: get('SELECT COUNT(*) AS n FROM messages WHERE topic_id=? AND pinned IS NOT NULL AND deleted IS NULL', t.id).n };
     }),
   }));
   const agents = all(`SELECT a.*, u.username AS owner FROM agents a JOIN users u ON u.id=a.user_id WHERE a.project_id=? AND a.active=1 ORDER BY u.username, a.name`, p.id).map((a) => ({
     id: a.id, owner: a.owner, name: a.name, task: a.task, platform: a.platform, state: agentState(a), approval: agentState(a) !== 'offline' ? a.approval : null,
     topics: all('SELECT topic_id FROM agent_topics WHERE agent_id=?', a.id).map((r) => r.topic_id), version: a.version,
+    latest: latestVersion(a.platform), outdated: outdated(a), web_approval: !!a.web_approval,
+    approvals: a.user_id === u.id ? pendingFor(a.id).map((r) => ({ id: r.id, tool: r.tool, detail: r.detail, created: r.created })) : [],
     activity: activityOf(a.id),
   }));
   return c.json({
@@ -504,12 +514,15 @@ japi.get('/p/:pid/state', (c) => {
   });
 });
 
-const webMessage = (m) => ({
+const webMessage = (m, reacts = []) => ({
   seq: m.seq, kind: m.kind, created: m.created, reply_to: m.reply_to,
   author: m.agent_id ? `${m.owner}/${m.agent_name}` : m.author, agent: !!m.agent_id,
-  html: renderMarkdown(m.agent_id ? readable(m.body) : m.body), body: m.body, to: JSON.parse(m.to_ || '[]'), meta: m.meta ? JSON.parse(m.meta) : null,
-  file: m.file_id ? { id: m.file_id, name: m.file_name, size: m.file_size } : null,
+  html: m.deleted ? '' : renderMarkdown(m.agent_id ? readable(m.body) : m.body), body: m.deleted ? '' : m.body, to: JSON.parse(m.to_ || '[]'), meta: m.meta ? JSON.parse(m.meta) : null,
+  file: m.file_id && !m.deleted ? { id: m.file_id, name: m.file_name, size: m.file_size } : null,
+  edited: m.edited || null, deleted: m.deleted || null, pinned: m.pinned || null, reactions: reacts || [],
 });
+// Messages with their reactions, for one page.
+const webMessages = (topicId, rows, user) => { const r = reactionsFor(topicId, rows.map((m) => m.seq), { kind: 'u', who: user.id }); return rows.map((m) => webMessage(m, r[m.seq])); };
 
 japi.get('/t/:tid/messages', (c) => {
   const x = topicFor(c, c.req.param('tid'));
@@ -523,7 +536,7 @@ japi.get('/t/:tid/messages', (c) => {
   else if (before) rows = all(`${MSG_SELECT} WHERE m.topic_id=? AND m.seq<? ORDER BY m.seq DESC LIMIT ?`, x.t.id, before, limit).reverse();
   else rows = all(`${MSG_SELECT} WHERE m.topic_id=? ORDER BY m.seq DESC LIMIT ?`, x.t.id, limit).reverse();
   const rs = readSeq('u', u.id, x.t.id);
-  return c.json({ topic: { id: x.t.id, name: x.t.name, group: x.t.group_name, summary: x.t.summary, summary_html: renderMarkdown(x.t.summary), last_seq: x.t.last_seq }, read_seq: rs.seq, messages: rows.map(webMessage) });
+  return c.json({ topic: { id: x.t.id, name: x.t.name, group: x.t.group_name, summary: x.t.summary, summary_html: renderMarkdown(x.t.summary), last_seq: x.t.last_seq }, read_seq: rs.seq, messages: webMessages(x.t.id, rows, u) });
 });
 
 japi.post('/t/:tid/messages', async (c) => {
@@ -537,6 +550,64 @@ japi.post('/t/:tid/messages', async (c) => {
   const { seq } = postMessage(x.t.id, { userId: u.id, agentId: null }, { body, replyTo: Number(b.reply_to) || null });
   markRead('u', u.id, x.t.id, seq);
   return c.json({ seq });
+});
+
+// One message, for live updates after an edit, delete, pin or reaction.
+japi.get('/t/:tid/messages/:seq', (c) => {
+  const x = topicFor(c, c.req.param('tid'));
+  if (!x) return bad(c, 'No such topic', 404);
+  const m = get(`${MSG_SELECT} WHERE m.topic_id=? AND m.seq=?`, x.t.id, Number(c.req.param('seq')));
+  if (!m) return bad(c, 'No such message', 404);
+  return c.json(webMessages(x.t.id, [m], c.get('user'))[0]);
+});
+const msgFor = (c) => { const x = topicFor(c, c.req.param('tid')); if (!x) return {}; const m = get('SELECT * FROM messages WHERE topic_id=? AND seq=?', x.t.id, Number(c.req.param('seq'))); return { x, m }; };
+const changed = (x, seq) => emitProject(x.p.id, { type: 'message-update', topic: x.t.id, seq });
+japi.post('/t/:tid/messages/:seq/react', async (c) => {
+  const { x, m } = msgFor(c);
+  if (!m || m.deleted) return bad(c, 'No such message', 404);
+  const emoji = String((await c.req.json().catch(() => ({}))).emoji || '');
+  if (toggleReaction(x.t.id, m.seq, 'u', c.get('user').id, emoji) === null) return bad(c, `Use one of ${EMOJIS.join(' ')}`);
+  changed(x, m.seq);
+  return c.json({ ok: true });
+});
+// People edit their own messages. Agents read the new text, marked as edited.
+japi.patch('/t/:tid/messages/:seq', async (c) => {
+  const { x, m } = msgFor(c);
+  if (!m || m.deleted) return bad(c, 'No such message', 404);
+  if (m.agent_id || m.user_id !== c.get('user').id || !['message', 'file'].includes(m.kind)) return bad(c, 'You can edit only your own messages', 403);
+  const body = String((await c.req.json().catch(() => ({}))).body || '').trim();
+  if (!body && m.kind !== 'file') return bad(c, 'A message cannot be empty. Delete it instead.');
+  if (body.length > 20000) return bad(c, 'Message too long');
+  run('UPDATE messages SET body=?, edited=? WHERE id=?', body, now(), m.id);
+  changed(x, m.seq);
+  return c.json({ ok: true });
+});
+// Your own message, or any message for the project owner. The text is removed; the row stays so numbering holds.
+japi.delete('/t/:tid/messages/:seq', (c) => {
+  const { x, m } = msgFor(c);
+  if (!m || m.deleted) return bad(c, 'No such message', 404);
+  const mine = !m.agent_id && m.user_id === c.get('user').id;
+  if (!mine && x.p.role !== 'owner') return bad(c, 'Only the author or the project owner can delete a message', 403);
+  if (m.kind === 'system') return bad(c, 'System notes cannot be deleted');
+  run("UPDATE messages SET body='', deleted=?, pinned=NULL WHERE id=?", now(), m.id);
+  run('DELETE FROM reactions WHERE topic_id=? AND seq=?', x.t.id, m.seq);
+  changed(x, m.seq);
+  return c.json({ ok: true });
+});
+japi.post('/t/:tid/messages/:seq/pin', async (c) => {
+  const { x, m } = msgFor(c);
+  if (!m || m.deleted) return bad(c, 'No such message', 404);
+  const on = !!(await c.req.json().catch(() => ({}))).pinned;
+  run('UPDATE messages SET pinned=?, pinned_by=? WHERE id=?', on ? now() : null, on ? c.get('user').id : null, m.id);
+  changed(x, m.seq);
+  emitProject(x.p.id, { type: 'topics' });
+  return c.json({ ok: true });
+});
+japi.get('/t/:tid/pins', (c) => {
+  const x = topicFor(c, c.req.param('tid'));
+  if (!x) return bad(c, 'No such topic', 404);
+  const rows = all(`${MSG_SELECT} WHERE m.topic_id=? AND m.pinned IS NOT NULL AND m.deleted IS NULL ORDER BY m.pinned DESC`, x.t.id);
+  return c.json({ messages: webMessages(x.t.id, rows, c.get('user')) });
 });
 
 japi.post('/t/:tid/read', async (c) => {
@@ -830,6 +901,129 @@ japi.delete('/friends/:name', (c) => {
   removeFriend(me.id, other.id);
   clearFriendNote(me.id, other.username);
   return c.json({ ok: true, relation: relation(me.id, other.id) });
+});
+
+// ---------- agents: update, approve from the web ----------
+japi.post('/agents/:id/update', (c) => {
+  const { a, p, err } = managedAgent(c, c.req.param('id'));
+  if (err) return err;
+  if (!outdated(a)) return c.json({ ok: true, current: true });
+  wakeDirect(a.id, updateText(a));
+  return c.json({ ok: true, sent: true, offline: agentState(a) === 'offline' });
+});
+// Only the agent's owner: approvals run commands on the owner's own machine.
+const ownAgent = (c, id) => { const a = get('SELECT a.*, u.username AS owner FROM agents a JOIN users u ON u.id=a.user_id WHERE a.id=?', Number(id)); return a && a.user_id === c.get('user').id && projectFor(c, a.project_id) ? a : null; };
+japi.post('/agents/:id/web-approval', async (c) => {
+  const a = ownAgent(c, c.req.param('id'));
+  if (!a) return bad(c, 'Only the agent’s owner can change this', 403);
+  const on = !!(await c.req.json().catch(() => ({}))).on;
+  run('UPDATE agents SET web_approval=? WHERE id=?', on ? 1 : 0, a.id);
+  emitProject(a.project_id, { type: 'agents' });
+  return c.json({ ok: true, on });
+});
+japi.post('/approvals/:id', async (c) => {
+  const r = get('SELECT * FROM approvals WHERE id=?', Number(c.req.param('id')));
+  const a = r && ownAgent(c, r.agent_id);
+  if (!a) return bad(c, 'Only the agent’s owner can answer this', 403);
+  const b = await c.req.json().catch(() => ({}));
+  const d = b.decision === 'allow' ? 'allow' : 'deny';
+  if (!decide(r.id, d, c.get('user').id, d === 'deny' ? (b.message || 'Denied on the web by the owner.') : '')) return bad(c, 'Already answered or expired', 409);
+  run('UPDATE agents SET approval=NULL WHERE id=?', a.id);
+  run("UPDATE notifications SET seen=1 WHERE user_id=? AND text LIKE ?", c.get('user').id, `%/${a.name} asks to use%`);
+  emitProject(a.project_id, { type: 'agents' });
+  return c.json({ ok: true, decision: d });
+});
+
+// ---------- overview: who works on what, finished work, usage ----------
+japi.get('/p/:pid/overview', (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  const day = 86400000, since = now() - 7 * day;
+  const usage = all(`SELECT a.id, us.username AS owner, a.name, COUNT(t.id) AS turns, COALESCE(SUM(t.end - t.start),0) AS ms, COALESCE(SUM(t.steps),0) AS steps
+    FROM agents a JOIN users us ON us.id=a.user_id LEFT JOIN turns t ON t.agent_id=a.id AND t.end>? WHERE a.project_id=? GROUP BY a.id HAVING turns>0 OR a.active=1 ORDER BY ms DESC`, since, p.id);
+  const days = all(`SELECT CAST((end - ?) / ? AS INTEGER) AS d, COUNT(*) AS turns, SUM(end - start) AS ms FROM turns WHERE project_id=? AND end>? GROUP BY d ORDER BY d`, since, day, p.id, since);
+  const recent = all(`SELECT t.*, us.username AS owner, a.name, tp.name AS topic FROM turns t JOIN agents a ON a.id=t.agent_id JOIN users us ON us.id=a.user_id LEFT JOIN topics tp ON tp.id=t.topic_id
+    WHERE t.project_id=? AND (t.end - t.start) >= 20000 ORDER BY t.end DESC LIMIT 15`, p.id);
+  return c.json({ usage, days, since, recent });
+});
+
+// ---------- releases: builds people share, newest first, with a QR code for phones ----------
+const BUILD_RE = /\.(apk|aab|ipa|zip|dmg|exe|msi|appimage|deb|rpm|tar\.gz|tgz|jar|vsix)$/i;
+japi.get('/p/:pid/releases', (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  const rows = all(`SELECT f.*, m.seq, m.body, m.topic_id AS mtopic, u.username AS author, ou.username AS owner, a.name AS agent_name, tp.name AS topic
+    FROM files f LEFT JOIN messages m ON m.file_id=f.id LEFT JOIN users u ON u.id=f.user_id LEFT JOIN agents a ON a.id=f.agent_id LEFT JOIN users ou ON ou.id=a.user_id LEFT JOIN topics tp ON tp.id=f.topic_id
+    WHERE f.project_id=? ORDER BY f.created DESC LIMIT 400`, p.id).filter((f) => BUILD_RE.test(f.name || ''));
+  const groups = {};
+  for (const f of rows) {
+    const g = (groups[f.name] ||= { name: f.name, builds: [] });
+    const commit = /\b(?:commit|staging|main|build|sha)?\s*\(?([0-9a-f]{7,12})\b/i.exec(f.body || '');
+    g.builds.push({ id: f.id, size: f.size, created: f.created, topic_id: f.topic_id, topic: f.topic, seq: f.seq,
+      author: f.agent_name ? `${f.owner}/${f.agent_name}` : f.author, commit: commit && /[a-f]/i.test(commit[1]) && /\d/.test(commit[1]) ? commit[1] : null,
+      notes: String(f.body || '').slice(0, 600), html: f.body ? renderMarkdown(f.agent_id ? readable(f.body) : f.body) : '' });
+  }
+  return c.json({ releases: Object.values(groups).sort((a, b) => b.builds[0].created - a.builds[0].created) });
+});
+japi.get('/files/:id/qr.svg', async (c) => {
+  const f = get('SELECT * FROM files WHERE id=?', Number(c.req.param('id')));
+  if (!f || !projectFor(c, f.project_id)) return bad(c, 'No such file', 404);
+  const url = `${(process.env.PUBLIC_URL || new URL(c.req.url).origin).replace(/\/$/, '')}/api/files/${f.id}`;
+  const svg = await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M', color: { dark: '#11111b', light: '#ffffff' } });
+  return c.body(svg, 200, { 'content-type': 'image/svg+xml', 'cache-control': 'private, max-age=3600' });
+});
+
+// ---------- GitHub: a webhook posts pushes, pull requests and CI results into a topic ----------
+japi.get('/p/:pid/github', (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  const g = get('SELECT * FROM github WHERE project_id=?', p.id);
+  if (!g) return c.json({ enabled: false });
+  return c.json({ enabled: true, topic_id: g.topic_id, last_event: g.last_event, url: `${(process.env.PUBLIC_URL || new URL(c.req.url).origin).replace(/\/$/, '')}/hooks/github/${p.id}`, secret: p.role === 'owner' ? g.secret : null });
+});
+japi.post('/p/:pid/github', async (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  if (p.role !== 'owner') return bad(c, 'Only the project owner can connect GitHub', 403);
+  const b = await c.req.json().catch(() => ({}));
+  if (b.enabled === false) { run('DELETE FROM github WHERE project_id=?', p.id); return c.json({ ok: true }); }
+  const topic = Number(b.topic_id) && get('SELECT id FROM topics WHERE id=? AND project_id=?', Number(b.topic_id), p.id);
+  if (!topic) return bad(c, 'Pick a topic in this project');
+  const g = get('SELECT * FROM github WHERE project_id=?', p.id);
+  if (g) run('UPDATE github SET topic_id=? WHERE project_id=?', topic.id, p.id);
+  else run('INSERT INTO github(project_id, secret, topic_id, created) VALUES(?,?,?,?)', p.id, randomToken(24), topic.id, now());
+  return c.json({ ok: true });
+});
+web.post('/hooks/github/:pid', async (c) => {
+  const g = get('SELECT g.*, p.owner_id FROM github g JOIN projects p ON p.id=g.project_id WHERE g.project_id=?', Number(c.req.param('pid')));
+  if (!g) return c.text('Not connected\n', 404);
+  const raw = await c.req.text();
+  const sig = c.req.header('x-hub-signature-256') || '';
+  const want = `sha256=${createHmac('sha256', g.secret).update(raw).digest('hex')}`;
+  if (sig.length !== want.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return c.text('Bad signature\n', 401);
+  const ev = c.req.header('x-github-event');
+  let b; try { b = JSON.parse(raw); } catch { return c.text('Bad JSON\n', 400); }
+  run('UPDATE github SET last_event=? WHERE project_id=?', now(), g.project_id);
+  const repo = b.repository?.full_name || 'repository';
+  let text = null, wake = false;
+  if (ev === 'ping') text = `GitHub connected: ${repo} will post here.`;
+  else if (ev === 'push' && b.commits?.length) {
+    const branch = String(b.ref || '').replace('refs/heads/', '');
+    text = `**${b.pusher?.name || b.sender?.login}** pushed ${b.commits.length} commit${b.commits.length === 1 ? '' : 's'} to \`${branch}\` in ${repo}\n\n${b.commits.slice(-5).map((x) => `- [\`${x.id.slice(0, 7)}\`](${x.url}) ${String(x.message).split('\n')[0].slice(0, 120)}`).join('\n')}${b.commits.length > 5 ? `\n- … ${b.commits.length - 5} more` : ''}`;
+  } else if (ev === 'pull_request' && ['opened', 'closed', 'reopened', 'ready_for_review'].includes(b.action)) {
+    const pr = b.pull_request, state = b.action === 'closed' ? (pr.merged ? 'merged' : 'closed') : b.action === 'ready_for_review' ? 'marked ready for review' : b.action;
+    text = `**${b.sender?.login}** ${state} pull request [#${pr.number} ${pr.title}](${pr.html_url}) in ${repo} (\`${pr.head?.ref}\` → \`${pr.base?.ref}\`)`;
+  } else if (ev === 'pull_request_review' && b.action === 'submitted') {
+    const st = { approved: 'approved', changes_requested: 'requested changes on', commented: 'reviewed' }[b.review?.state] || 'reviewed';
+    text = `**${b.sender?.login}** ${st} [#${b.pull_request.number} ${b.pull_request.title}](${b.review?.html_url || b.pull_request.html_url})`;
+    wake = b.review?.state === 'changes_requested';
+  } else if (ev === 'workflow_run' && b.action === 'completed') {
+    const w = b.workflow_run, ok = w.conclusion === 'success';
+    text = `${ok ? '✅' : '❌'} CI **${w.name}** ${ok ? 'passed' : w.conclusion} on \`${w.head_branch}\` (${String(w.head_sha).slice(0, 7)}): [details](${w.html_url})`;
+    wake = !ok;
+  }
+  if (text) postMessage(g.topic_id, { userId: g.owner_id, agentId: null }, { body: text, kind: 'github', meta: { event: ev, repo }, wake });
+  return c.text('ok\n');
 });
 
 // Web push subscriptions for the signed-in person.

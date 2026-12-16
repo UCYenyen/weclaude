@@ -13,13 +13,22 @@ self.addEventListener('push', (e) => {
     tag: d.tag || undefined,
     renotify: !!d.tag,
     timestamp: Date.now(),
-    data: { url: d.url || '/' },
+    data: { url: d.url || '/', approval: d.approval || null },
+    // An agent asking for permission: answer straight from the notification.
+    actions: d.approval ? [{ action: 'allow', title: 'Approve' }, { action: 'deny', title: 'Deny' }] : [],
+    requireInteraction: !!d.approval,
   })));
 });
 
 // Tapping a notification focuses an open weclaude window and takes it to the topic, or opens a new one.
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
+  const ap = e.notification.data?.approval;
+  if (ap && (e.action === 'allow' || e.action === 'deny')) {
+    e.waitUntil(fetch(`/web/api/approvals/${ap}`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ decision: e.action }) })
+      .then((r) => self.registration.showNotification(r.ok ? (e.action === 'allow' ? 'Approved' : 'Denied') : 'Could not answer', { body: r.ok ? 'The agent goes on.' : 'It was already answered, or it expired. Open weclaude to check.', tag: `ap${ap}-done` })));
+    return;
+  }
   const url = new URL(e.notification.data?.url || '/', self.location.origin).href;
   e.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });

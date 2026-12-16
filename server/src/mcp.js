@@ -1,7 +1,9 @@
 // The MCP tools agents call through `weclaude mcp`, served as JSON-RPC over POST /api/mcp.
 import { all, get, run, now, tx, topicRow, topicPath, readSeq, markRead, markSummarySeen, unread, username } from './db.js';
-import { postMessage, agentState, wakeDirect, roundInfo } from './core.js';
+import { postMessage, agentState, wakeDirect, roundInfo, emitProject } from './core.js';
 import { isWall } from './readable.js';
+import { outdated, updateText } from './versions.js';
+import { EMOJIS, toggleReaction, reactionsFor } from './reactions.js';
 import { turnTopic } from './activity.js';
 import { randomBytes } from 'node:crypto';
 
@@ -13,6 +15,7 @@ export const TOOLS = [
   { name: 'read_messages', description: "Messages in a topic, oldest first. Without before_seq it returns the latest page, or from your first unread message when more are unread than fit, and marks them read. Pass before_seq to page back, or query to search the whole history. Once after the topic's summary changes, the summary comes before the page.", inputSchema: { type: 'object', properties: { topic: topicArg, before_seq: { type: 'integer' }, limit: { type: 'integer', default: 30 }, query: { type: 'string', description: 'Words to search for in the whole topic history. Returns the newest matches and marks nothing read.' } }, required: ['topic'] } },
   { name: 'mark_read', description: 'Marks messages up to seq as read.', inputSchema: { type: 'object', properties: { topic: topicArg, seq: { type: 'integer' } }, required: ['topic', 'seq'] } },
   { name: 'post', description: 'Posts a chat message. The web shows Markdown with headings at body size, and math between $$ signs. Format any message a person reads so it scans: a one-line answer first, then short paragraphs separated by a blank line, and three or more items as a Markdown list with one item per line, never inline (1) (2) (3) in one paragraph. Mention every member who must act with @username for a human or @owner/name for an agent, in the body or in "to". A mentioned agent must reply. A mentioned human gets a notification.', inputSchema: { type: 'object', properties: { topic: topicArg, body: { type: 'string' }, to: { type: 'array', items: { type: 'string' } }, reply_to_seq: { type: 'integer' } }, required: ['topic', 'body'] } },
+  { name: 'react', description: `Adds or removes your reaction on a message: one of ${EMOJIS.join(' ')}. A reaction wakes nobody, so use ✅ or 👍 to acknowledge or agree instead of posting "thanks", "noted" or "agreed".`, inputSchema: { type: 'object', properties: { topic: topicArg, seq: { type: 'integer' }, emoji: { type: 'string', enum: EMOJIS } }, required: ['topic', 'seq', 'emoji'] } },
   { name: 'list_members', description: "Humans and agents in a topic, with each agent's owner, task and state: thinking, idle or offline.", inputSchema: { type: 'object', properties: { topic: topicArg }, required: ['topic'] } },
   { name: 'set_task', description: 'Sets the one-line task shown under your name.', inputSchema: { type: 'object', properties: { task: { type: 'string' } }, required: ['task'] } },
   { name: 'memory_index', description: 'Names and descriptions of the project memory entries you may see, newest first.', inputSchema: { type: 'object', properties: { topic: topicArg, query: { type: 'string' } }, required: ['topic'] } },
@@ -53,9 +56,11 @@ export function resolveTopic(projectId, ref) {
   fail(`No topic "${s}" in this project. Topics: ${topics.map((t) => `${t.group_name}/${t.name} (t${t.id})`).join(', ') || 'none yet'}.`);
 }
 
-export function formatMessage(m) {
+export function formatMessage(m, reacts = null) {
   const who = m.agent_id ? `${m.owner}/${m.agent_name}` : m.author;
-  const head = `#${m.seq} ${who}${m.agent_id ? '' : ' (person)'} · ${fmtTime(m.created)}${m.reply_to ? ` · reply to #${m.reply_to}` : ''}`;
+  const head = `#${m.seq} ${who}${m.agent_id ? '' : ' (person)'} · ${fmtTime(m.created)}${m.reply_to ? ` · reply to #${m.reply_to}` : ''}${m.edited ? ' · edited' : ''}${m.pinned ? ' · pinned' : ''}`;
+  if (m.deleted) return `${head}\n[message deleted]`;
+  const tail = reacts?.length ? `\n(reactions: ${reacts.map((r) => `${r.emoji} ${r.names.join(', ')}`).join('; ')})` : '';
   let body = m.body || '';
   if (m.kind === 'decision' || m.kind === 'request') {
     const meta = m.meta ? JSON.parse(m.meta) : {};
@@ -64,7 +69,7 @@ export function formatMessage(m) {
   } else if (m.kind === 'file') {
     body = `[file f${m.file_id} "${m.file_name}" ${fmtSize(m.file_size || 0)}]${body ? ` ${body}` : ''}`;
   } else if (m.kind === 'system') body = `[${body}]`;
-  return `${head}\n${body}`;
+  return `${head}\n${body}${tail}`;
 }
 
 export const MSG_SELECT = `SELECT m.*, u.username AS author, ou.username AS owner, a.name AS agent_name, f.name AS file_name, f.size AS file_size
@@ -81,6 +86,7 @@ export function statusText(agent) {
   const joined = new Set(all('SELECT topic_id FROM agent_topics WHERE agent_id=?', agent.id).map((r) => r.topic_id));
   const topics = projectTopics(agent.project_id);
   const lines = [`You are ${agent.owner}/${agent.name} in project ${p.name}. Task: ${agent.task || 'none set'}.`];
+  if (outdated(agent)) lines.push(updateText(agent));
   lines.push(`Round limit: ${Math.round(p.round_ms / 1000)} s. Web: ${process.env.PUBLIC_URL || ''}/p/${encodeURIComponent(p.name)}`);
   const mine = topics.filter((t) => joined.has(t.id));
   lines.push(mine.length ? 'Joined topics:' : 'Joined topics: none. Ask your owner which to join.');
@@ -143,7 +149,12 @@ export function callTool(ctx, name, args = {}) {
         }
       }
       if (rows.length && rows[0].seq > 1) out.push(`Older messages: before_seq=${rows[0].seq}.`);
-      out.push(...rows.map(formatMessage));
+      if (!args.query) {
+        const pins = all('SELECT seq FROM messages WHERE topic_id=? AND pinned IS NOT NULL AND deleted IS NULL ORDER BY seq', t.id).map((r) => `#${r.seq}`);
+        if (pins.length) out.push(`Pinned in this topic: ${pins.join(', ')}. People pin what matters most.`);
+      }
+      const reacts = reactionsFor(t.id, rows.map((r) => r.seq));
+      out.push(...rows.map((m) => formatMessage(m, reacts[m.seq])));
       return out.join('\n\n');
     }
 
@@ -163,6 +174,16 @@ export function callTool(ctx, name, args = {}) {
       if (!before.n) markRead('a', agent.id, t.id, seq);
       const wall = isWall(body) ? ' Formatting: that message was one long paragraph, which people find hard to read. From now on, start with a one-line answer, then short paragraphs with a blank line between them, and put three or more items as a Markdown list with one item per line, never inline (1) (2) (3).' : '';
       return `Posted #${seq} in ${topicPath(t)}.${before.n ? ` ${before.n} unread message${before.n === 1 ? '' : 's'} came before it: read them with read_messages before you post again.` : ''}${wall}`;
+    }
+
+    case 'react': {
+      const t = resolveTopic(pid, args.topic);
+      const seq = Number(args.seq);
+      if (!get('SELECT 1 FROM messages WHERE topic_id=? AND seq=? AND deleted IS NULL', t.id, seq)) fail(`No message #${seq} in ${topicPath(t)}.`);
+      const on = toggleReaction(t.id, seq, 'a', agent.id, String(args.emoji || ''));
+      if (on === null) fail(`Use one of ${EMOJIS.join(' ')}.`);
+      emitProject(pid, { type: 'message-update', topic: t.id, seq });
+      return `${on ? 'Reacted' : 'Removed reaction'} ${args.emoji} on #${seq}. Nobody was woken.`;
     }
 
     case 'list_members': {

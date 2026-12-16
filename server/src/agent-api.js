@@ -6,6 +6,8 @@ import { all, get, run, now, tx, sha256, randomToken, topicPath, username, DATA_
 import { handleRpc, resolveTopic, projectTopics, statusText, ToolError } from './mcp.js';
 import { postMessage, addWatcher, turnEnded, forgetAgent, emitProject, addNotification, pushTo, agentState } from './core.js';
 import { stepFromHook, turnStart, turnStep, turnEnd, activityOf, forgetActivity } from './activity.js';
+import { createApproval, waitDecision, closePending, describe } from './approvals.js';
+import { outdated, updateText, latestVersion } from './versions.js';
 
 const emitActivity = (agent) => emitProject(agent.project_id, { type: 'activity', agent: agent.id, activity: activityOf(agent.id) });
 
@@ -162,6 +164,33 @@ api.post('/agent/rename', async (c) => {
   return text(c, `Renamed ${user.username}/${agent.name} to ${user.username}/${name}.`);
 });
 
+// ---------- approve from the web ----------
+// The PermissionRequest hook posts the request. With web approval off for this agent it gets {} and the
+// terminal prompt goes on as usual; with it on it gets an id and waits on GET until the owner decides.
+api.post('/agent/approval', async (c) => {
+  const { user, agent, err } = auth(c);
+  if (err) return err;
+  if (!agent || !agent.web_approval) return c.json({});
+  const b = await c.req.json().catch(() => ({}));
+  const tool = String(b.tool_name || 'a tool'), detail = describe(tool, b.tool_input);
+  const id = createApproval(agent, tool, detail);
+  run('UPDATE agents SET approval=?, state=\'thinking\', state_at=? WHERE id=?', `${tool}: ${detail}`.slice(0, 500), now(), agent.id);
+  emitProject(agent.project_id, { type: 'agents' });
+  addNotification(user.id, agent.project_id, null, null, `${user.username}/${agent.name} asks to use ${tool}: ${detail}`,
+    { kind: 'approval', title: `${agent.name} asks to use ${tool}`, body: detail.slice(0, 180), tag: `ap${id}`, approval: id });
+  return c.json({ id });
+});
+api.get('/agent/approval/:id', async (c) => {
+  const { agent, err } = auth(c);
+  if (err) return err;
+  const id = Number(c.req.param('id'));
+  const row = get('SELECT * FROM approvals WHERE id=?', id);
+  if (!agent || !row || row.agent_id !== agent.id) return c.json({ decision: 'expired' });
+  const d = await waitDecision(id, Math.min(30, Number(c.req.query('wait')) || 25) * 1000);
+  if (d) { run('UPDATE agents SET approval=NULL WHERE id=?', agent.id); emitProject(agent.project_id, { type: 'agents' }); }
+  return c.json({ decision: d || 'pending', message: get('SELECT message FROM approvals WHERE id=?', id)?.message || '' });
+});
+
 // ---------- turn state ----------
 api.post('/agent/state', async (c) => {
   const { user, agent, err } = auth(c);
@@ -175,8 +204,11 @@ api.post('/agent/state', async (c) => {
   if (changed) emitActivity(agent);
   if (approval) addNotification(user.id, agent.project_id, null, null, `${user.username}/${agent.name} waits for your approval: ${approval}`, { kind: 'approval', title: `${agent.name} needs your approval`, body: approval.slice(0, 180), tag: `a${agent.id}` });
   // A turn that did real work (20 s or more, with tool steps) tells the agent's owner it finished: push only.
+  if (state === 'idle') closePending(agent.id);
   if (changed && state === 'idle') {
     const act = activityOf(agent.id);
+    // Usage: every finished turn is kept for the project's Overview.
+    if (act?.start && act.end) run('INSERT INTO turns(agent_id, project_id, topic_id, start, end, steps) VALUES(?,?,?,?,?,?)', agent.id, agent.project_id, act.topic, act.start, act.end, act.count || 0);
     const secs = act?.end && act.start ? Math.round((act.end - act.start) / 1000) : 0;
     if (secs >= 20 && act.count > 0) {
       const t = act.topic ? get('SELECT name FROM topics WHERE id=?', act.topic) : null;
@@ -196,6 +228,8 @@ api.post('/agent/activity', async (c) => {
   if (!agent) return c.body(null, 204);
   const step = stepFromHook((await c.req.text()).slice(0, 200000));
   if (!step) return c.body(null, 204);
+  // A new tool call means any permission request before it was answered in the terminal.
+  closePending(agent.id);
   turnStep(agent.id, step);
   // A tool call means the agent is in a turn, even when its thinking report was throttled away.
   if (agent.state !== 'thinking' || now() - agent.state_at > 30000) {
