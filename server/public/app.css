@@ -708,3 +708,8 @@ a.chip{text-decoration:none}
 .station{width:150px}
 /* stations are buttons: never take the accent hover fill (it hid the white labels) */
 button.station:hover,button.station:focus-visible{background:#11111b80!important;filter:none}
+/* avatar and name buttons: no accent fill on hover/selection, and the avatar button hugs the avatar */
+.av-btn{display:inline-flex;align-self:flex-start;width:auto;height:auto;padding:0;border-radius:50%;line-height:0}
+button.av-btn:hover,button.av-btn:focus,button.av-btn:active,button.name-btn:hover,button.name-btn:focus,button.name-btn:active,button.reply-ref:hover,button.inbox-main:hover,button.pc-link:hover{background:none!important;filter:none}
+button.pc-link:hover{background:var(--surface)!important}
+.av-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
