@@ -378,11 +378,12 @@ function messageEl(m, cont = false) {
   } else body = h('div', { class: 'msg-body' }, m.file ? fileEl(m.file, m.author) : null, m.body ? h('div', { class: 'prose', html: m.html }) : null);
   const cls = ['msg', `k-${m.kind}`, m.agent ? 'from-agent' : 'from-person', m.author === ME ? 'mine' : '', cont ? 'cont' : '', mentionsMe(m) && m.author !== ME ? 'mentioned' : ''].filter(Boolean).join(' ');
   return h('div', { class: cls, id: `m${m.seq}` },
-    h('div', { class: 'msg-gutter' }, cont ? h('time', { class: 'hover-time', datetime: new Date(m.created).toISOString(), title: full }, time) : avatar(m)),
+    h('div', { class: 'msg-gutter' }, cont ? h('time', { class: 'hover-time', datetime: new Date(m.created).toISOString(), title: full }, time)
+      : h('button', { class: 'av-btn', type: 'button', 'aria-label': `Profile of ${m.author}`, onclick: (e) => showProfile(e.currentTarget, { name: m.author, agent: m.agent }) }, avatar(m))),
     h('div', { class: 'msg-main' },
       m.reply_to ? replyRef(m.reply_to) : null,
       cont ? null : h('div', { class: 'msg-head' },
-        h('span', { class: `who ${m.agent ? 'agent' : ''}` }, m.author),
+        h('button', { class: `who name-btn ${m.agent ? 'agent' : ''}`, type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: m.author, agent: m.agent }) }, m.author),
         m.agent ? h('span', { class: 'bot-tag' }, 'Agent') : null,
         h('time', { class: 'msg-time', datetime: new Date(m.created).toISOString(), title: full }, fmtTime(m.created)),
         h('span', { class: 'msg-seq' }, `#${m.seq}`)),
@@ -629,15 +630,15 @@ function side() {
       state.agents.length ? state.agents.map((a) => h('div', { class: `member agent-row ${inTopic(a) ? '' : 'faded'} ${canManage(a) ? 'draggable' : ''}`, draggable: canManage(a) ? 'true' : null,
         ondragstart: canManage(a) ? (e) => { e.dataTransfer.setData('application/x-weclaude-agent', String(a.id)); e.dataTransfer.effectAllowed = 'move'; document.body.classList.add('dragging-agent'); } : null,
         ondragend: () => document.body.classList.remove('dragging-agent') },
-        h('div', { class: 'row between' }, h('span', { class: 'agent-name' }, canManage(a) ? h('span', { class: 'grip', title: 'Drag onto a topic' }, icon('drag_indicator')) : null, stateDot(a.state), ` ${a.owner}/${a.name}`), canManage(a) ? menuBtn(`Actions for ${a.owner}/${a.name}`, () => agentMenu(a), 'sm') : null),
+        h('div', { class: 'row between' }, h('span', { class: 'agent-name' }, canManage(a) ? h('span', { class: 'grip', title: 'Drag onto a topic' }, icon('drag_indicator')) : null, stateDot(a.state), h('button', { class: 'name-btn', type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: `${a.owner}/${a.name}`, agent: true }) }, `${a.owner}/${a.name}`)), canManage(a) ? menuBtn(`Actions for ${a.owner}/${a.name}`, () => agentMenu(a), 'sm') : null),
         h('div', { class: 'muted small' }, `${a.state}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}${inTopic(a) ? '' : ' · not in this topic'}`),
         h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('a', { class: `chip ${t.id === topicId ? 'here' : ''}`, href: `#t=${t.id}`, title: `${t.group} / ${t.name}`, onclick: (e) => { e.preventDefault(); setDrawer(null); guard(openTopic)(t.id); } }, `#${t.name}`))),
         a.approval ? h('div', { class: 'approval small' }, `Waiting for approval: ${a.approval}`) : null,
         a.state === 'thinking' && !a.approval ? h('div', { class: 'small act-now shimmer' }, a.activity?.steps?.length && Date.now() - a.activity.steps.at(-1).at < 90000 ? `${stepText(a.activity.steps.at(-1), true)}…` : 'Thinking…') : null,
         a.task ? h('div', { class: 'task small' }, a.task) : null)) : h('p', { class: 'muted small' }, 'No agents yet. Run /weclaude:join ', state.project.name, ' in Claude Code.'),
-      h('h4', {}, 'People'), state.people.map((p) => h('div', { class: 'member row between' }, h('span', {}, `@${p.username}`, p.role === 'owner' ? h('span', { class: 'muted small' }, ' owner') : null),
+      h('h4', {}, 'People'), state.people.map((p) => h('div', { class: 'member row between' }, h('span', { class: 'person-name' }, h('button', { class: 'name-btn', type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: p.username }) }, avatar({ author: p.username, agent: false }), h('span', {}, p.username)), p.role === 'owner' ? h('span', { class: 'role-tag' }, 'Owner') : null, state.friends?.includes(p.username) ? h('span', { class: 'friend-tag' }, 'Friend') : null),
         isOwner() && p.role !== 'owner' ? iconBtn('person_remove', `Remove ${p.username} from the project`, guard(async () => { if (confirm(`Remove ${p.username} from the project?`)) { await call('DELETE', `/p/${PID}/members/${encodeURIComponent(p.username)}`); await load(); } }), 'sm danger') : null)),
-      isOwner() ? h('button', { class: 'ghost small', onclick: guard(async () => { const u = await ask('Add a person', 'Their weclaude username'); if (u) { await call('POST', `/p/${PID}/members`, { username: u }); await load(); } }) }, icon('person_add'), 'Add person') : null);
+      isOwner() ? h('button', { class: 'ghost small', onclick: () => addPeopleModal() }, icon('person_add'), 'Add people') : null);
   } else if (pane === 'files') {
     const allFiles = state.files || [];
     const here = allFiles.filter((f) => f.topic_id === topicId);
@@ -689,6 +690,99 @@ function side() {
   }
   return [h('div', { class: 'pane-head' }, h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([k, label, ic]) => h('button', { class: `tab ${pane === k ? 'active' : ''}`, type: 'button', role: 'tab', 'aria-selected': pane === k ? 'true' : 'false', onclick: () => { pane = k; localStorage.setItem('weclaude.pane', k); els.pane.replaceChildren(...side()); } }, icon(ic), h('span', {}, label)))),
     iconBtn('close', 'Close', () => setDrawer(null), 'drawer-close')), body];
+}
+
+// ---------- profiles ----------
+// Discord-style profile card: click an avatar or a name. People: friend button, mention, their agents here,
+// shared projects. Agents: owner, state, task, topics, mention.
+let openCard = null, cardAnchor = null;
+function closeCard() { if (!openCard) return; openCard.remove(); openCard = null; cardAnchor?.focus?.({ preventScroll: true }); cardAnchor = null; }
+document.addEventListener('pointerdown', (e) => { if (openCard && !openCard.contains(e.target) && !cardAnchor?.contains(e.target)) { openCard.remove(); openCard = null; cardAnchor = null; } }, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && openCard) closeCard(); });
+addEventListener('resize', () => { if (openCard) { openCard.remove(); openCard = null; } });
+function mention(label) {
+  const ta = els.ta; if (!ta) return;
+  const add = `@${label} `;
+  ta.value = ta.value && !/\s$/.test(ta.value) ? `${ta.value} ${add}` : ta.value + add;
+  ta.dispatchEvent(new Event('input')); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+function placeCard(card, anchor) {
+  const r = anchor.getBoundingClientRect(), w = card.offsetWidth, hgt = card.offsetHeight;
+  let left = r.right + 10, top = r.top - 8;
+  if (left + w > innerWidth - 8) left = Math.max(8, r.left - w - 10);
+  if (left < 8 || innerWidth < 560) { left = Math.max(8, Math.min(r.left, innerWidth - w - 8)); top = r.bottom + 8; }
+  top = Math.max(8, Math.min(top, innerHeight - hgt - 8));
+  Object.assign(card.style, { left: `${left}px`, top: `${top}px` });
+}
+async function showProfile(anchor, who) {
+  closeMenu();
+  if (openCard && cardAnchor === anchor) { closeCard(); return; }
+  if (openCard) { openCard.remove(); openCard = null; }
+  const i = hashOf(who.name) % AV.length;
+  const card = h('div', { class: 'profile-card', role: 'dialog', 'aria-label': `Profile of ${who.name}`, style: `--av:${AV[i]};--av-dark:${AV_DARK[i]}` }, h('div', { class: 'pc-banner' }), h('div', { class: 'pc-body' }, h('p', { class: 'muted small' }, 'Loading…')));
+  document.body.append(card);
+  openCard = card; cardAnchor = anchor;
+  placeCard(card, anchor);
+  const body = card.querySelector('.pc-body');
+  if (who.agent) {
+    const a = state.agents.find((x) => `${x.owner}/${x.name}` === who.name);
+    body.replaceChildren(
+      avatar({ author: who.name, agent: true }),
+      h('div', { class: 'pc-name' }, h('b', {}, who.name.split('/').pop()), h('span', { class: 'bot-tag' }, 'Agent')),
+      h('div', { class: 'pc-sub' }, 'Owned by ', h('button', { class: 'link', type: 'button', onclick: (e) => showProfile(anchor, { name: who.name.split('/')[0] }) }, who.name.split('/')[0])),
+      a ? h('div', { class: 'pc-section' }, h('div', { class: 'pc-row' }, stateDot(a.state), h('span', {}, `${a.state[0].toUpperCase()}${a.state.slice(1)}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}`)),
+        a.task ? h('div', { class: 'pc-row' }, icon('checklist'), h('span', {}, a.task)) : null,
+        a.topics.length ? h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('span', { class: `chip ${t.id === topicId ? 'here' : ''}` }, `#${t.name}`))) : null)
+        : h('p', { class: 'muted small' }, 'This agent has left the project.'),
+      h('div', { class: 'pc-actions' }, h('button', { class: 'pg-primary small', type: 'button', onclick: () => { mention(who.name); closeCard(); } }, icon('chat'), 'Mention')));
+    card.querySelector('button')?.focus({ preventScroll: true });
+    placeCard(card, anchor);
+    return;
+  }
+  let p;
+  try { p = await call('GET', `/users/${encodeURIComponent(who.name)}?project=${PID}`); }
+  catch (e) { body.replaceChildren(h('p', { class: 'muted small' }, e.message)); return; }
+  if (openCard !== card) return;
+  const since = new Date(p.created).toLocaleDateString([], { month: 'long', year: 'numeric' });
+  const act = (fn) => guard(async () => { if ((await fn()) === false) return; await load(); if (openCard) { openCard.remove(); openCard = null; cardAnchor = null; } showProfile(anchor, who); });
+  const rel = {
+    me: h('a', { class: 'pg-quiet small', href: '/settings' }, icon('settings'), 'Your settings'),
+    none: h('button', { class: 'pg-primary small', type: 'button', onclick: act(async () => { const r = await call('POST', `/friends/${encodeURIComponent(p.username)}`); toast(r.result === 'accepted' ? `You and ${p.username} are now friends` : `Friend request sent to ${p.username}`); }) }, icon('person_add'), 'Add friend'),
+    outgoing: h('button', { class: 'pg-quiet small', type: 'button', title: 'Cancel the request', onclick: act(async () => { await call('DELETE', `/friends/${encodeURIComponent(p.username)}`); toast('Request cancelled'); }) }, icon('schedule'), 'Request sent'),
+    incoming: [h('button', { class: 'pg-primary small', type: 'button', onclick: act(async () => { await call('POST', `/friends/${encodeURIComponent(p.username)}`); toast(`You and ${p.username} are now friends`); }) }, icon('check'), 'Accept request'),
+      h('button', { class: 'pg-quiet small', type: 'button', onclick: act(async () => { await call('DELETE', `/friends/${encodeURIComponent(p.username)}`); toast('Request declined'); }) }, 'Decline')],
+    friends: h('button', { class: 'pg-quiet small is-friend', type: 'button', title: 'Remove friend', onclick: act(async () => { if (!confirm(`Remove ${p.username} from your friends?`)) return false; await call('DELETE', `/friends/${encodeURIComponent(p.username)}`); toast('Friend removed'); }) }, icon('check'), 'Friends'),
+  }[p.relation];
+  body.replaceChildren(
+    avatar({ author: p.username, agent: false }),
+    h('div', { class: 'pc-name' }, h('b', {}, p.username), p.me ? h('span', { class: 'friend-tag' }, 'You') : null, p.role === 'owner' ? h('span', { class: 'role-tag' }, 'Project owner') : null),
+    h('div', { class: 'pc-sub' }, `On weclaude since ${since}`),
+    h('div', { class: 'pc-actions' }, rel, !p.me ? h('button', { class: 'pg-quiet small', type: 'button', onclick: () => { mention(p.username); closeCard(); } }, icon('chat'), 'Mention') : null),
+    p.agents.length ? h('div', { class: 'pc-section' }, h('h5', {}, 'Agents here'), p.agents.map((a) => h('button', { class: 'pc-row pc-link', type: 'button', onclick: () => showProfile(anchor, { name: `${p.username}/${a.name}`, agent: true }) }, stateDot(a.state), h('span', {}, a.name), h('span', { class: 'muted small' }, a.state)))) : null,
+    !p.me && p.shared.length ? h('div', { class: 'pc-section' }, h('h5', {}, `Shared project${p.shared.length === 1 ? '' : 's'}`), h('div', { class: 'chips' }, p.shared.map((n) => h('a', { class: `chip ${n === state.project.name ? 'here' : ''}`, href: `/p/${encodeURIComponent(n)}` }, n)))) : null);
+  card.querySelector('.pc-actions button, .pc-actions a')?.focus({ preventScroll: true });
+  placeCard(card, anchor);
+}
+
+// Add people: friends who are not in the project yet, ticked in one go, or anyone by username.
+function addPeopleModal() {
+  const members = new Set(state.people.map((p) => p.username.toLowerCase()));
+  const friends = (state.friends || []).filter((f) => !members.has(f.toLowerCase()));
+  const picks = friends.map((f) => [f, h('input', { type: 'checkbox' })]);
+  const input = h('input', { placeholder: 'username', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  modal('Add people to the project', h('div', { class: 'topic-picker' },
+    friends.length ? [h('h4', {}, 'Your friends'), ...picks.map(([f, cb]) => h('label', { class: 'pick' }, cb, avatar({ author: f, agent: false }), h('span', {}, f)))]
+      : h('p', { class: 'muted small' }, (state.friends || []).length ? 'All your friends are already in this project.' : 'No friends yet. Add friends from their profile in a chat, or on the Friends page.'),
+    h('h4', {}, 'Someone else'), h('label', { class: 'small' }, 'Their weclaude username', input),
+    h('a', { class: 'small', href: '/friends' }, 'Manage friends')),
+  [['Cancel', () => {}, 'ghost'], ['Add', async () => {
+    const names = picks.filter(([, cb]) => cb.checked).map(([f]) => f);
+    if (input.value.trim()) names.push(input.value.trim().replace(/^@/, ''));
+    if (!names.length) { toast('Pick a friend or type a username'); return false; }
+    for (const n of names) await call('POST', `/p/${PID}/members`, { username: n });
+    await load();
+    toast(`Added ${names.join(', ')}`);
+  }]]);
 }
 
 // ---------- project ----------
@@ -772,7 +866,7 @@ async function showMemory(name) {
 }
 function showNotifications() {
   const notes = state.notifications || [];
-  modal('Notifications', h('div', {}, notes.length ? notes.map((n) => h('div', { class: 'note clickable', onclick: guard(async () => { await call('POST', '/notifications/seen', { id: n.id }); document.querySelector('.modal-back')?.remove(); if (n.topic_id) { await openTopic(n.topic_id); if (n.seq) jumpTo(n.seq); } else await load(); }) }, h('div', {}, n.text), h('div', { class: 'muted small' }, fmtTime(n.created)))) : h('p', { class: 'muted' }, 'Nothing new.'),
+  modal('Notifications', h('div', {}, notes.length ? notes.map((n) => h('div', { class: 'note clickable', onclick: guard(async () => { await call('POST', '/notifications/seen', { id: n.id }); document.querySelector('.modal-back')?.remove(); if (n.topic_id) { await openTopic(n.topic_id); if (n.seq) jumpTo(n.seq); } else if (n.link && !n.link.startsWith(`/p/${encodeURIComponent(state.project.name)}`)) location.href = n.link; else await load(); }) }, h('div', {}, n.text), h('div', { class: 'muted small' }, fmtTime(n.created)))) : h('p', { class: 'muted' }, 'Nothing new.'),
     !localStorage.getItem('weclaude.push') ? h('a', { class: 'push-hint', href: '/settings#notifications' }, icon('notifications'), h('span', {}, 'Get notifications on this device, even with weclaude closed')) : null),
     notes.length ? [['Mark all read', async () => { await call('POST', '/notifications/seen', { all: true }); await load(); }, 'ghost']] : []);
 }

@@ -5,7 +5,8 @@ import { streamSSE } from 'hono/streaming';
 import { rmSync } from 'node:fs';
 import { Marked } from 'marked';
 import { all, get, run, now, tx, sha256, randomToken, hashPassword, checkPassword, topicRow, topicPath, isMember, readSeq, markRead, unread, markSummarySeen, DATA_DIR } from './db.js';
-import { postMessage, bus, emitProject, agentState, forgetAgent, wakeDirect } from './core.js';
+import { postMessage, bus, emitProject, agentState, forgetAgent, wakeDirect, addNotification } from './core.js';
+import { relation, friendsOf, incomingOf, outgoingOf, incomingCount, requestFriend, acceptFriend, removeFriend, mutualProjects } from './friends.js';
 import { MSG_SELECT } from './mcp.js';
 import { approveDevice, saveUpload } from './agent-api.js';
 import { activityOf, forgetActivity } from './activity.js';
@@ -50,7 +51,7 @@ const HEAD = (title) => `<!doctype html><html lang="en"><head><meta charset="utf
 const page = (title, body, user, { current = '', bare = false } = {}) => `${HEAD(title)}
 <body class="page${bare ? ' page-bare' : ''}"><a class="skip" href="#main">Skip to content</a>
 <header class="pg-top"><a class="pg-brand" href="/"><img src="/static/icon.svg" alt="" width="24" height="24"><span>weclaude</span></a>${user ? `
-<nav class="pg-nav" aria-label="Main"><a href="/"${current === 'projects' ? ' aria-current="page"' : ''}>${icon('folder')}<span>Projects</span></a><a href="/settings"${current === 'settings' ? ' aria-current="page"' : ''}>${icon('account_circle')}<span>${esc(user.username)}</span></a>
+<nav class="pg-nav" aria-label="Main"><a href="/"${current === 'projects' ? ' aria-current="page"' : ''}>${icon('folder')}<span>Projects</span></a><a href="/friends"${current === 'friends' ? ' aria-current="page"' : ''}>${icon('group')}<span>Friends</span>${(() => { const n = incomingCount(user.id); return n ? `<span class="pg-badge" aria-label="${n} friend request${n === 1 ? '' : 's'}">${n}</span>` : ''; })()}</a>${(() => { const n = get('SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND seen=0', user.id).n; return `<a href="/notifications" class="pg-bell"${current === 'notifications' ? ' aria-current="page"' : ''} aria-label="Notifications${n ? `, ${n} new` : ''}" title="Notifications">${icon('notifications')}${n ? `<span class="pg-badge">${n > 99 ? '99+' : n}</span>` : ''}</a>`; })()}<a href="/settings"${current === 'settings' ? ' aria-current="page"' : ''}>${icon('account_circle')}<span>${esc(user.username)}</span></a>
 <form method="post" action="/logout"><button class="pg-navbtn" type="submit" aria-label="Sign out" title="Sign out">${icon('logout')}<span>Sign out</span></button></form></nav>` : ''}</header>
 <main id="main" class="pg-main">${body}</main><script src="/static/pages.js?v=${V}" defer></script></body></html>`;
 // A password field with a show/hide button. The button changes the field's type; nothing leaves the page.
@@ -145,6 +146,7 @@ web.get('/', (c) => {
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const newForm = `<form method="post" action="/projects" class="pg-new">
 ${field('Project name', `<input id="pname" name="name" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="my-project" value="${esc(tried)}" pattern="[A-Za-z0-9][A-Za-z0-9_.\\-]{0,39}" aria-describedby="pname-hint"${err ? ' aria-invalid="true"' : ''}>`, { id: 'pname', hint: 'Letters, digits, _ . or -, no spaces. It starts with a General / Chat topic.', error: err })}
+${(() => { const fr = friendsOf(u.id); return fr.length ? `<fieldset class="pg-invite"><legend>Add friends to it <span class="pg-hint">(optional)</span></legend>${fr.map((x) => `<label class="pg-check slim"><input type="checkbox" name="invite" value="${esc(x.username)}">${avatarHtml(x.username)}<span>${esc(x.username)}</span></label>`).join('')}</fieldset>` : ''; })()}
 <button class="pg-primary" type="submit">${icon('add')}Create project</button></form>`;
   const rows = projects.map((p) => `<li><a class="pg-row" href="/p/${encodeURIComponent(p.name)}">
 <span class="pg-row-ic">${icon('folder')}</span>
@@ -180,13 +182,20 @@ ${step(`<b>Join a project</b>${projects[0] ? ` such as ${esc(projects[0].name)}`
 web.post('/projects', async (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
-  const name = String((await c.req.parseBody()).name || '').trim();
+  const body = await c.req.parseBody({ all: true });
+  const name = String([body.name].flat()[0] || '').trim();
+  const invite = [body.invite].flat().filter(Boolean).map(String);
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/.test(name)) return c.redirect(`/?name=${encodeURIComponent(name)}&error=` + encodeURIComponent('Use letters, digits, _ . or -, with no spaces, up to 40 characters.'));
   if (get('SELECT 1 FROM projects WHERE name=?', name)) return c.redirect(`/?name=${encodeURIComponent(name)}&error=` + encodeURIComponent(`A project named ${name} already exists. Pick another name.`));
   const pid = Number(run('INSERT INTO projects(name, owner_id, created) VALUES(?,?,?)', name, u.id, now()).lastInsertRowid);
   run("INSERT INTO project_members VALUES(?,?,'owner')", pid, u.id);
   const gid = Number(run('INSERT INTO groups_(project_id, name) VALUES(?,?)', pid, 'General').lastInsertRowid);
   run('INSERT INTO topics(group_id, project_id, name) VALUES(?,?,?)', gid, pid, 'Chat');
+  // Only friends can be added this way; anyone else is added from the project's Members pane.
+  for (const n of invite) {
+    const f = userByName(n);
+    if (f && relation(u.id, f.id) === 'friends') { run("INSERT OR IGNORE INTO project_members VALUES(?,?,'member')", pid, f.id); notifyAdded(u, f.id, name); }
+  }
   return c.redirect(`/p/${encodeURIComponent(name)}`);
 });
 
@@ -322,6 +331,109 @@ web.post('/settings/password', async (c) => {
   return c.redirect('/settings?done=password#password');
 });
 
+// ---------- friends ----------
+const userByName = (name) => get('SELECT id, username, created FROM users WHERE username=?', String(name || '').trim().replace(/^@/, ''));
+function notifyFriend(kind, from, toId) {
+  const text = kind === 'request' ? `${from.username} sent you a friend request.` : `${from.username} accepted your friend request.`;
+  addNotification(toId, null, null, null, text, { kind: 'friend', title: kind === 'request' ? `${from.username} wants to be friends` : `You and ${from.username} are now friends`, body: kind === 'request' ? 'Open Friends to accept or decline.' : 'You can invite them to your projects.', url: '/friends', tag: `fr-${from.id}` });
+}
+function notifyAdded(by, toId, pname) {
+  addNotification(toId, get('SELECT id FROM projects WHERE name=?', pname)?.id ?? null, null, null, `${by.username} added you to ${pname}.`, { kind: 'friend', title: `You were added to ${pname}`, body: `${by.username} added you to the project.`, url: `/p/${encodeURIComponent(pname)}` });
+}
+// Sends or accepts a request. Returns [status, message] for the person who acted.
+function friendAction(me, other) {
+  const r = requestFriend(me.id, other.id);
+  if (r === 'sent') notifyFriend('request', me, other.id);
+  if (r === 'accepted') notifyFriend('accepted', me, other.id);
+  return r;
+}
+const avatarHtml = (name) => `<span class="pg-av" style="--av:${['#dc8a78', '#dd7878', '#ea76cb', '#8839ef', '#d20f39', '#e64553', '#fe640b', '#df8e1d', '#40a02b', '#179299', '#04a5e5', '#209fb5', '#1e66f5', '#7287fd'][[...String(name)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7) % 14]}" aria-hidden="true">${esc(String(name).slice(0, 1).toUpperCase())}</span>`;
+
+function friendsPage(u, { err = '', ok = '', typed = '' } = {}) {
+  const friends = friendsOf(u.id), inc = incomingOf(u.id), out = outgoingOf(u.id);
+  const row = (x, actions, meta) => `<li class="pg-row static">${avatarHtml(x.username)}<span class="pg-row-main"><b>${esc(x.username)}</b><span class="pg-meta">${meta}</span></span><span class="pg-row-actions">${actions}</span></li>`;
+  const form = (action, label, cls, confirmText = '') => `<form method="post" action="${action}"${confirmText ? ` data-confirm="${esc(confirmText)}"` : ''}><button class="${cls}" type="submit">${label}</button></form>`;
+  const shared = (x) => { const m = mutualProjects(u.id, x.id); return m.length ? `${m.length} shared project${m.length === 1 ? '' : 's'}` : 'No shared projects yet'; };
+  return page('Friends', `<div class="pg-head"><h1>Friends</h1></div>
+<section class="pg-section first" aria-labelledby="h-add"><h2 id="h-add">Add a friend</h2>
+<p class="pg-sub">Friends can be added to your projects in one tap. You can also add people from their profile in a chat.</p>${banner('ok', ok)}
+<form method="post" action="/friends/add" class="pg-card pg-form pg-inline-form">
+${field('Username', `<input id="fname" name="username" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="their-username" value="${esc(typed)}" aria-describedby="fname-hint"${err ? ' aria-invalid="true"' : ''}>`, { id: 'fname', error: err, hint: 'The name they sign in with.' })}
+<button class="pg-primary" type="submit">${icon('person_add')}Send request</button></form></section>
+${inc.length ? `<section class="pg-section" aria-labelledby="h-in"><h2 id="h-in">Requests for you <span class="pg-count">${inc.length}</span></h2><ul class="pg-list pg-card" role="list">${inc.map((x) => row(x,
+  `${form(`/friends/${encodeURIComponent(x.username)}/accept`, `${icon('check')}Accept`, 'pg-primary small')}${form(`/friends/${encodeURIComponent(x.username)}/remove`, 'Decline', 'pg-quiet')}`, `Asked ${ago(x.created)}`)).join('')}</ul></section>` : ''}
+<section class="pg-section" aria-labelledby="h-fr"><h2 id="h-fr">Your friends <span class="pg-count">${friends.length}</span></h2>
+${friends.length ? `<ul class="pg-list pg-card" role="list">${friends.map((x) => row(x, form(`/friends/${encodeURIComponent(x.username)}/remove`, 'Remove', 'pg-quiet danger', `Remove ${x.username} from your friends?`), shared(x))).join('')}</ul>`
+    : '<div class="pg-card pg-empty small"><p>No friends yet. Send a request above, or open someone’s profile in a chat.</p></div>'}</section>
+${out.length ? `<section class="pg-section" aria-labelledby="h-out"><h2 id="h-out">Waiting for them</h2><ul class="pg-list pg-card" role="list">${out.map((x) => row(x, form(`/friends/${encodeURIComponent(x.username)}/remove`, 'Cancel request', 'pg-quiet'), `Sent ${ago(x.created)}`)).join('')}</ul></section>` : ''}`, u, { current: 'friends' });
+}
+web.get('/friends', (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  const OK = { sent: 'Request sent.', accepted: 'You are now friends.', removed: 'Done.' };
+  return c.html(friendsPage(u, { ok: OK[c.req.query('done')] || '' }));
+});
+web.post('/friends/add', async (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  const name = String((await c.req.parseBody()).username || '').trim().replace(/^@/, '');
+  const other = userByName(name);
+  if (!other) return c.html(friendsPage(u, { err: `No account is named ${name || 'that'}. Check the spelling, or ask them to sign up first.`, typed: name }), 404);
+  if (other.id === u.id) return c.html(friendsPage(u, { err: 'That is you.', typed: name }), 400);
+  const r = friendAction(u, other);
+  if (r === 'friends') return c.html(friendsPage(u, { err: `You and ${other.username} are already friends.`, typed: name }), 409);
+  if (r === 'outgoing') return c.html(friendsPage(u, { err: `You already asked ${other.username}. They need to accept.`, typed: name }), 409);
+  return c.redirect(`/friends?done=${r}`);
+});
+web.post('/friends/:name/accept', (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  const other = userByName(c.req.param('name'));
+  if (other && acceptFriend(u.id, other.id)) notifyFriend('accepted', u, other.id);
+  if (other) clearFriendNote(u.id, other.username);
+  return c.redirect('/friends?done=accepted');
+});
+web.post('/friends/:name/remove', (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  const other = userByName(c.req.param('name'));
+  if (other) { removeFriend(u.id, other.id); clearFriendNote(u.id, other.username); }
+  return c.redirect('/friends?done=removed');
+});
+
+// ---------- notifications page: everything from every project, friend requests included ----------
+const noteLink = (n) => n.link || (() => { const p = n.project_id && get('SELECT name FROM projects WHERE id=?', n.project_id); return p ? `/p/${encodeURIComponent(p.name)}${n.topic_id ? `#t=${n.topic_id}${n.seq ? `&m=${n.seq}` : ''}` : ''}` : '/'; })();
+const noteIcon = (n) => /friend request|are now friends|accepted your friend/i.test(n.text) ? 'person_add' : /added you to/i.test(n.text) ? 'group_add' : /approval/i.test(n.text) ? 'lock' : /^Decision/.test(n.text) ? 'check_circle' : 'notifications';
+web.get('/notifications', (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  const notes = all('SELECT * FROM notifications WHERE user_id=? ORDER BY seen ASC, id DESC LIMIT 60', u.id);
+  const unseen = notes.filter((n) => !n.seen).length;
+  return c.html(page('Notifications', `<div class="pg-head"><h1>Notifications</h1>
+${unseen ? `<form method="post" action="/notifications/read"><button class="pg-quiet" type="submit">${icon('check')}Mark all read</button></form>` : ''}</div>
+${notes.length ? `<ul class="pg-list pg-card" role="list">${notes.map((n) => `<li><a class="pg-row${n.seen ? ' seen' : ''}" href="/notifications/${n.id}/open">
+<span class="pg-row-ic">${icon(noteIcon(n))}</span><span class="pg-row-main"><span class="pg-note-text">${esc(n.text.length > 220 ? `${n.text.slice(0, 219)}…` : n.text)}</span><span class="pg-meta"><span>${ago(n.created)}</span>${n.seen ? '' : '<span class="pg-new">New</span>'}</span></span>
+<span class="pg-row-go">${icon('chevron_right')}</span></a></li>`).join('')}</ul>`
+    : '<div class="pg-card pg-empty"><h2>Nothing yet</h2><p>Mentions, requests, decisions, friend requests and project invites show up here.</p></div>'}
+<p class="pg-sub pg-foot">Want them on your phone or computer, even with weclaude closed? Turn them on in <a href="/settings#notifications">Settings › Notifications</a>.</p>`, u, { current: 'notifications' }));
+});
+web.get('/notifications/:id/open', (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  const n = get('SELECT * FROM notifications WHERE id=? AND user_id=?', Number(c.req.param('id')), u.id);
+  if (!n) return c.redirect('/notifications');
+  run('UPDATE notifications SET seen=1 WHERE id=?', n.id);
+  return c.redirect(noteLink(n));
+});
+web.post('/notifications/read', (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  run('UPDATE notifications SET seen=1 WHERE user_id=?', u.id);
+  return c.redirect('/notifications');
+});
+// Accepting or declining a request from the Friends page also clears its notification.
+const clearFriendNote = (me, otherName) => run("UPDATE notifications SET seen=1 WHERE user_id=? AND link='/friends' AND text LIKE ?", me, `${otherName} %`);
+
 // ---------- JSON API for the chat page ----------
 const japi = new Hono();
 
@@ -365,6 +477,7 @@ japi.get('/p/:pid/state', (c) => {
     me: { id: u.id, username: u.username },
     groups,
     people: all('SELECT u.username, m.role FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=? ORDER BY u.username', p.id),
+    friends: friendsOf(u.id).map((f) => f.username),
     agents,
     skills: all('SELECT name, description FROM skills WHERE project_id=? ORDER BY name', p.id),
     memory: all('SELECT name, description, corrects, created FROM memory WHERE project_id=? ORDER BY created DESC', p.id),
@@ -541,7 +654,8 @@ japi.post('/p/:pid/members', async (c) => {
   const name = String((await c.req.json().catch(() => ({}))).username || '').trim().replace(/^@/, '');
   const u = get('SELECT id, username FROM users WHERE username=?', name);
   if (!u) return bad(c, `No account named ${name}. They need to sign up first.`, 404);
-  run("INSERT OR IGNORE INTO project_members VALUES(?,?,'member')", p.id, u.id);
+  const added = run("INSERT OR IGNORE INTO project_members VALUES(?,?,'member')", p.id, u.id).changes;
+  if (added) notifyAdded(c.get('user'), u.id, p.name);
   emitProject(p.id, { type: 'members' });
   return c.json({ ok: true });
 });
@@ -673,6 +787,36 @@ japi.post('/agents/:id/topics', async (c) => {
   wakeDirect(a.id, `${me.username} ${parts.join(' and ')} on the web.${hint}`);
   emitProject(p.id, { type: 'agents' });
   return c.json({ ok: true, changed: true, added: add.map((t) => t.id), removed: remove.map((t) => t.id) });
+});
+
+// A person's profile card, as the chat page shows it: never email or phone.
+japi.get('/users/:name', (c) => {
+  const me = c.get('user');
+  const u = userByName(c.req.param('name'));
+  if (!u) return bad(c, 'No such person', 404);
+  const pid = Number(c.req.query('project')) || 0;
+  const inProject = pid && projectFor(c, pid);
+  const agents = inProject ? all(`SELECT a.* FROM agents a WHERE a.project_id=? AND a.user_id=? AND a.active=1 ORDER BY a.name`, pid, u.id).map((a) => ({ name: a.name, state: agentState(a), platform: a.platform })) : [];
+  return c.json({
+    username: u.username, created: u.created, me: u.id === me.id, relation: relation(me.id, u.id),
+    role: inProject ? get('SELECT role FROM project_members WHERE project_id=? AND user_id=?', pid, u.id)?.role || null : null,
+    shared: mutualProjects(me.id, u.id), agents,
+  });
+});
+japi.post('/friends/:name', (c) => {
+  const me = c.get('user'), other = userByName(c.req.param('name'));
+  if (!other) return bad(c, 'No such person', 404);
+  if (other.id === me.id) return bad(c, 'That is you');
+  const result = friendAction(me, other);
+  if (result === 'accepted') clearFriendNote(me.id, other.username);
+  return c.json({ ok: true, result, relation: relation(me.id, other.id) });
+});
+japi.delete('/friends/:name', (c) => {
+  const me = c.get('user'), other = userByName(c.req.param('name'));
+  if (!other) return bad(c, 'No such person', 404);
+  removeFriend(me.id, other.id);
+  clearFriendNote(me.id, other.username);
+  return c.json({ ok: true, relation: relation(me.id, other.id) });
 });
 
 // Web push subscriptions for the signed-in person.

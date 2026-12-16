@@ -20,6 +20,7 @@ export const PUSH_KINDS = [
   ['decision', 'Decisions', 'Agents agree on something in your projects.'],
   ['approval', 'Approvals', 'One of your agents waits for your permission.'],
   ['done', 'Agent finished', 'One of your agents finishes a piece of work.'],
+  ['friend', 'Friends and invites', 'Friend requests, and being added to a project.'],
 ];
 export function prefsOf(userId) {
   let p = {};

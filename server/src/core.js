@@ -94,13 +94,14 @@ export function postMessage(topicId, author, { body = '', to = [], replyTo = nul
 
 // push: {kind, title, body, tag} also sends a web push to the person's devices, as their settings allow.
 export function addNotification(userId, projectId, topicId, seq, text, push = null) {
-  const id = run('INSERT INTO notifications(user_id, project_id, topic_id, seq, text, created) VALUES(?,?,?,?,?,?)', userId, projectId, topicId, seq, String(text).slice(0, 500), now()).lastInsertRowid;
-  emitUser(userId, { type: 'notification', id: Number(id), text, project: projectId, topic: topicId, seq });
+  const link = push?.url || null;
+  const id = run('INSERT INTO notifications(user_id, project_id, topic_id, seq, text, created, link) VALUES(?,?,?,?,?,?,?)', userId, projectId, topicId, seq, String(text).slice(0, 500), now(), link).lastInsertRowid;
+  emitUser(userId, { type: 'notification', id: Number(id), text, project: projectId, topic: topicId, seq, link });
   if (push) pushTo(userId, projectId, topicId, seq, push);
 }
-export function pushTo(userId, projectId, topicId, seq, { kind, title, body, tag }) {
+export function pushTo(userId, projectId, topicId, seq, { kind, title, body, tag, url: link }) {
   const pname = get('SELECT name FROM projects WHERE id=?', projectId)?.name;
-  const url = pname ? `/p/${encodeURIComponent(pname)}${topicId ? `#t=${topicId}${seq ? `&m=${seq}` : ''}` : ''}` : '/';
+  const url = link ? link : pname ? `/p/${encodeURIComponent(pname)}${topicId ? `#t=${topicId}${seq ? `&m=${seq}` : ''}` : ''}` : '/';
   sendPush(userId, kind, { title, body, url, tag: tag || `p${projectId}` }).catch((e) => console.error('push', e.message));
 }
 
