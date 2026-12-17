@@ -51,7 +51,7 @@ function showMenu(anchor, items) {
   closeMenu();
   const list = items.filter(Boolean);
   const m = h('div', { class: 'menu', role: 'menu' }, list.map((it) => it === '-' ? h('div', { class: 'menu-sep', role: 'separator' })
-    : h('button', { class: `menu-item ${it.danger ? 'danger' : ''}`, role: 'menuitem', type: 'button', onclick: () => { closeMenu(); guard(it.run)(); } }, icon(it.icon), h('span', {}, it.label))));
+    : h('button', { class: `menu-item ${it.danger ? 'danger' : ''}`, role: 'menuitem', type: 'button', onclick: () => { closeMenu(); guard(it.run)(); } }, icon(it.icon), it.hint ? h('span', { class: 'menu-text' }, h('span', {}, it.label), h('span', { class: 'menu-hint' }, it.hint)) : h('span', {}, it.label))));
   document.body.append(m);
   const r = anchor.getBoundingClientRect();
   const left = Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8));
@@ -339,6 +339,31 @@ function updateListChrome() {
   els.older.hidden = !(messages.length && messages[0].seq > 1);
   els.empty.hidden = messages.length > 0;
 }
+// ---------- smart wakes ----------
+const WAKE_MODES = {
+  smart: ['bolt', 'Smart', 'A message that mentions no agent goes to the one best placed to answer. Agents wake each other only by @mention.'],
+  mentions: ['alternate_email', 'Mentions only', 'Agents wake only when someone @mentions them.'],
+  all: ['groups', 'Everyone', 'Every message wakes every agent in this topic. Uses the most tokens.'],
+};
+function wakeModeBtn(t) {
+  const mode = WAKE_MODES[t.wake_mode] ? t.wake_mode : 'smart';
+  const [ic, label, desc] = WAKE_MODES[mode];
+  const b = h('button', { class: `ghost small wake-mode m-${mode}`, type: 'button', title: `Wakes: ${label}. ${desc}`, 'aria-haspopup': isManager() ? 'menu' : null }, icon(ic), `Wakes: ${label}`);
+  b.onclick = () => isManager()
+    ? showMenu(b, Object.entries(WAKE_MODES).map(([k, [i, l, d]]) => ({ icon: k === mode ? 'radio_button_checked' : 'radio_button_unchecked', label: l, hint: d, run: guard(async () => { await call('POST', `/t/${t.id}/wake-mode`, { mode: k }); t.wake_mode = k; renderHead(); toast(`Wakes in #${t.name}: ${l}`); }) })))
+    : toast(`Wakes: ${label}. ${desc}`);
+  return b;
+}
+function routedLine(m) {
+  const r = m.meta.routed;
+  const others = state.agents.filter((a) => a.topics.includes(topicId) && a.id !== r.agent && a.state !== 'offline');
+  const send = (body, msg) => guard(async () => { await call('POST', `/t/${topicId}/messages/${m.seq}/route`, body); toast(msg); });
+  const b = !isViewer() && (others.length || !r.all) ? h('button', { class: 'link small', type: 'button' }, 'Send to someone else') : null;
+  if (b) b.onclick = () => showMenu(b, [...others.map((a) => ({ icon: 'smart_toy', label: `${a.owner}/${a.name}`, run: send({ agent: a.id }, `Sent #${m.seq} to ${a.name}`) })),
+    ...(others.length ? ['-'] : []), { icon: 'groups', label: 'Every agent in this topic', run: send({ all: true }, `Sent #${m.seq} to every agent here`) }]);
+  return h('div', { class: 'routed muted small' }, icon('subdirectory_arrow_right'),
+    h('span', {}, r.all ? 'Sent to every agent here' : h('span', {}, 'Sent to ', h('b', {}, r.name || 'an agent'), r.why ? ` · ${r.why}` : '')), b);
+}
 function renderHead() {
   const t = topicById(topicId);
   if (!els.head || !t) return;
@@ -350,6 +375,7 @@ function renderHead() {
         h('button', { class: 'ghost small', type: 'button', title: 'Agents in this topic, and invite more', onclick: guard(topicAgentsModal) }, icon('smart_toy'), `Agents ${state.agents.filter((a) => a.topics.includes(topicId)).length}`),
         h('button', { class: 'ghost small', type: 'button', onclick: editSummary }, icon('description'), summary ? 'Summary' : 'Add summary'),
         t.pins ? h('button', { class: 'ghost small', type: 'button', title: 'Pinned messages', onclick: guard(showPins) }, icon('push_pin'), `Pinned ${t.pins}`) : null,
+        wakeModeBtn(t),
         iconBtn('search', 'Search this topic', guard(search), 'bordered'),
         isManager() ? menuBtn('More topic actions', () => [{ icon: 'edit', label: 'Rename topic', run: renameTopic }, '-', { icon: 'delete', label: 'Delete topic', danger: true, run: deleteTopic }], 'bordered') : null)),
     summary ? h('details', { class: 'summary' }, h('summary', {}, 'Topic summary'), h('div', { class: 'prose', html: topicInfo.topic.summary_html })) : '');
@@ -610,6 +636,7 @@ function messageEl(m, cont = false) {
         h('span', { class: 'msg-seq' }, `#${m.seq}`),
         m.pinned ? h('span', { class: 'pin-mark', title: 'Pinned' }, icon('push_pin')) : null),
       body,
+      m.meta?.routed && !m.deleted ? routedLine(m) : null,
       m.reactions?.length ? reactionBar(m) : null,
       m.replies && !m.deleted ? h('button', { class: 'thread-link', type: 'button', onclick: () => openThread(m.seq) }, icon('forum'), `${m.replies} ${m.replies === 1 ? 'reply' : 'replies'}`, m.last_reply ? h('span', { class: 'muted' }, ` · last ${fmtTime(m.last_reply)}`) : null) : null),
     m.deleted ? null : h('div', { class: 'msg-actions' },
@@ -1061,6 +1088,17 @@ function inboxView() {
   ].filter(Boolean);
 }
 const mins = (ms) => ms < 60000 ? `${Math.round(ms / 1000)}s` : ms < 3600000 ? `${Math.round(ms / 60000)} min` : `${(ms / 3600000).toFixed(1)} h`;
+function savingsCard(o) {
+  const w = o.wakes || { possible: 0, woken: 0, saved: 0, messages: 0 }, s = o.silent || { turns: 0, silent: 0, tokens: 0 };
+  const pct = w.possible ? Math.round((w.saved / w.possible) * 100) : 0;
+  const stat = (num, label, sub) => h('div', { class: 'stat' }, h('b', { class: 'stat-num' }, num), h('span', { class: 'stat-label' }, label), sub ? h('span', { class: 'muted small' }, sub) : null);
+  return card('Agent wakes, last 7 days',
+    h('div', { class: 'stats' },
+      stat(String(w.woken), 'agent wakes', `from ${w.messages} message${w.messages === 1 ? '' : 's'}`),
+      stat(w.possible ? `${pct}%` : '–', 'wakes avoided', w.possible ? `${w.saved} of ${w.possible} possible` : 'counting starts now'),
+      stat(s.turns ? `${s.silent}` : '–', 'silent turns', s.turns ? `of ${s.turns}: woke up, posted nothing${s.tokens ? `, ~${fmtTok(s.tokens)} tokens` : ''}` : 'no turns yet')),
+    h('p', { class: 'muted small' }, 'Each wake is a full agent turn that re-reads its conversation. Smart wakes send a message to one agent instead of all of them; set a topic\'s mode with the Wakes button in its header.'));
+}
 async function overviewView() {
   const o = await call('GET', `/p/${PID}/overview`);
   const agentBtn = (a, label) => h('button', { class: 'link', type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: `${a.owner}/${a.name}`, agent: true }) }, label || a.name);
@@ -1083,6 +1121,7 @@ async function overviewView() {
     officeView(),
     card('Finished recently', o.recent.length ? h('ul', { class: 'done-list' }, o.recent.map((t) => h('li', {}, icon('check'), h('span', {}, h('b', {}, t.name), ` worked ${mins(t.end - t.start)}, ${t.steps} step${t.steps === 1 ? '' : 's'}${t.topic ? ` in #${t.topic}` : ''}`), h('span', { class: 'muted small' }, fmtTime(t.end)))))
       : h('p', { class: 'muted small' }, 'Turns of 20 seconds or more show up here once agents finish them.')),
+    savingsCard(o),
     card('Usage, last 7 days',
       h('div', { class: 'days', role: 'img', 'aria-label': `Agent time per day: ${perDay.map((x, d) => `${dayLabels[d]} ${mins(x.ms)}`).join(', ')}` }, perDay.map((x, d) => h('div', { class: 'day' }, h('div', { class: 'day-bar', style: `height:${Math.max(2, Math.round((x.ms / maxDay) * 64))}px`, title: `${mins(x.ms)}, ${x.turns} turns` }), h('span', {}, dayLabels[d])))),
       o.usage.length ? h('table', { class: 'usage' }, h('thead', {}, h('tr', {}, h('th', {}, 'Agent'), h('th', {}, 'Active time'), h('th', { class: 'num' }, 'Turns'), h('th', { class: 'num' }, 'Steps'), h('th', { class: 'num', title: 'Approximate new tokens (input, cache writes and output; cache reads not counted), Claude Code agents only' }, 'New tokens'))),

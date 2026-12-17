@@ -69,6 +69,8 @@ export function resolveMentions(projectId, body, to = []) {
 export function postMessage(topicId, author, { body = '', to = [], replyTo = null, kind = 'message', fileId = null, meta = null, wake = true, title = '' }) {
   const t = topicRow(topicId);
   const mentions = resolveMentions(t.project_id, body, to);
+  const targets = wake ? wakeTargets(t, author, mentions, { body, replyTo, kind }) : null;
+  if (targets?.routed) meta = { ...(meta || {}), routed: targets.routed };
   const msg = tx(() => {
     const seq = get('UPDATE topics SET last_seq=last_seq+1 WHERE id=? RETURNING last_seq', topicId).last_seq;
     run(`INSERT INTO messages(topic_id, seq, user_id, agent_id, kind, body, to_, reply_to, file_id, meta, created) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
@@ -91,14 +93,78 @@ export function postMessage(topicId, author, { body = '', to = [], replyTo = nul
     addNotification(u, t.project_id, topicId, msg.seq, text, { kind: pkind, title: head, body: `${authorName} in #${t.name}: ${plain(body, 150)}`, tag: `t${topicId}` });
   }
   emitProject(t.project_id, { type: 'message', topic: topicId, seq: msg.seq });
-  if (wake) {
-    const recipients = new Map();
-    for (const r of all('SELECT at.agent_id FROM agent_topics at JOIN agents a ON a.id=at.agent_id WHERE at.topic_id=? AND a.active=1', topicId)) recipients.set(r.agent_id, false);
-    for (const a of mentions.agents) recipients.set(a, true);
-    recipients.delete(author.agentId);
-    queueWakes(topicId, recipients);
-  }
+  if (targets) { logWakes(t, targets); queueWakes(topicId, targets.recipients); }
   return msg;
+}
+
+// ---------- who a message wakes ----------
+// Topic wake modes. all: every agent in the topic (the old behaviour). mentions: only mentioned agents.
+// smart (default): mentioned agents; a person's message that mentions nobody goes to the one agent best placed
+// to answer (the author of the message it replies to, an agent named in it, the last to reply, the one whose
+// work matches it); an agent's message that mentions nobody wakes nobody.
+const STOP = new Set('that this with have from your what when will would could should there their about which them they into just like also then than were been does here only some more make need want please can you the and for are but not all any how why who our its'.split(' '));
+const words = (s) => new Set(String(s || '').toLowerCase().replace(/```[\s\S]*?```/g, ' ').match(/[a-z0-9][a-z0-9_-]{3,}/g)?.filter((w) => !STOP.has(w)) || []);
+export function wakeTargets(t, author, mentions, { body = '', replyTo = null, kind = 'message' } = {}) {
+  const inTopic = all('SELECT at.agent_id AS id FROM agent_topics at JOIN agents a ON a.id=at.agent_id WHERE at.topic_id=? AND a.active=1', t.id).map((r) => r.id).filter((id) => id !== author.agentId);
+  const recipients = new Map();
+  const mode = t.wake_mode || 'smart';
+  if (mode === 'all') for (const id of inTopic) recipients.set(id, false);
+  for (const id of mentions.agents) if (id !== author.agentId) recipients.set(id, true);
+  let routed = null;
+  if (mode === 'smart' && !recipients.size && !author.agentId && !mentions.users.size && (kind === 'message' || kind === 'file') && inTopic.length) {
+    routed = routeMessage(t, inTopic, body, replyTo);
+    if (routed) recipients.set(routed.agent, 'routed');
+  }
+  return { recipients, routed, possible: inTopic.filter((id) => online(agentRow(id))).length, mode };
+}
+function routeMessage(t, ids, body, replyTo) {
+  const agents = ids.map(agentRow).filter((a) => a?.active);
+  if (!agents.length) return null;
+  const replied = replyTo ? get('SELECT agent_id FROM messages WHERE topic_id=? AND seq=?', t.id, replyTo)?.agent_id : null;
+  const recent = all('SELECT agent_id, body FROM messages WHERE topic_id=? AND agent_id IS NOT NULL AND deleted IS NULL ORDER BY seq DESC LIMIT 40', t.id);
+  const want = words(body), lower = String(body).toLowerCase();
+  const scored = agents.map((a) => {
+    const why = [];
+    let score = 0;
+    if (a.id === replied) { score += 100; why.push([100, 'you replied to it']); }
+    if (new RegExp(`\\b${a.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(lower)) { score += 60; why.push([60, 'named in the message']); }
+    const idx = recent.findIndex((r) => r.agent_id === a.id);
+    if (idx === 0) { score += 25; why.push([25, 'last to reply here']); } else if (idx > 0) score += Math.max(0, 15 - idx * 2);
+    const theirs = words([a.task, ...recent.filter((r) => r.agent_id === a.id).slice(0, 6).map((r) => r.body)].join(' '));
+    const shared = [...want].filter((w) => theirs.has(w));
+    if (shared.length) { const s = Math.min(48, shared.length * 12); score += s; why.push([s, `worked on ${shared.slice(0, 2).join(', ')}`]); }
+    const st = agentState(a);
+    if (st === 'offline') score -= 80; else if (st === 'thinking') score -= 8;
+    if (a.context_tokens && a.context_tokens / Math.max(a.context_window || 0, a.context_tokens > 200000 ? 1000000 : 200000) > 0.85) score -= 15;
+    return { a, score, why: why.sort((x, y) => y[0] - x[0])[0]?.[1] || (st === 'offline' ? 'nobody is online' : 'free to answer') };
+  }).sort((x, y) => y.score - x.score);
+  const best = scored[0];
+  return { agent: best.a.id, name: best.a.name, why: best.why };
+}
+function logWakes(t, targets) {
+  const woken = [...targets.recipients.keys()].filter((id) => online(agentRow(id))).length;
+  if (targets.possible || woken) run('INSERT INTO wake_log(project_id, topic_id, at, possible, woken) VALUES(?,?,?,?,?)', t.project_id, t.id, now(), Math.max(targets.possible, woken), woken);
+}
+// Sends a message on to other agents after the fact: one chosen agent, or everyone in the topic.
+export function rerouteMessage(topicId, seq, target) {
+  const t = topicRow(topicId);
+  const m = get('SELECT * FROM messages WHERE topic_id=? AND seq=?', topicId, seq);
+  if (!t || !m) return null;
+  const meta = m.meta ? JSON.parse(m.meta) : {};
+  const recipients = new Map();
+  if (target === 'all') {
+    for (const r of all('SELECT at.agent_id AS id FROM agent_topics at JOIN agents a ON a.id=at.agent_id WHERE at.topic_id=? AND a.active=1', topicId)) if (r.id !== meta.routed?.agent) recipients.set(r.id, 'routed');
+    meta.routed = { ...(meta.routed || {}), all: true };
+  } else {
+    const a = agentRow(Number(target));
+    if (!a?.active) return null;
+    recipients.set(a.id, 'routed');
+    meta.routed = { agent: a.id, name: a.name, why: 'chosen by hand' };
+  }
+  run('UPDATE messages SET meta=? WHERE topic_id=? AND seq=?', JSON.stringify(meta), topicId, seq);
+  queueWakes(topicId, recipients);
+  emitProject(t.project_id, { type: 'message-update', topic: topicId, seq });
+  return meta.routed;
 }
 
 // push: {kind, title, body, tag} also sends a web push to the person's devices, as their settings allow.
@@ -111,12 +177,11 @@ export function wakeForMessage(topicId, seq) {
   for (const u of mentions.users) run('INSERT OR IGNORE INTO mentions VALUES(?,?,?,?)', topicId, seq, 'u', u);
   for (const a of mentions.agents) run('INSERT OR IGNORE INTO mentions VALUES(?,?,?,?)', topicId, seq, 'a', a);
   const author = username(m.user_id);
+  const targets = wakeTargets(t, { userId: m.user_id, agentId: m.agent_id }, mentions, { body: m.body, replyTo: m.reply_to, kind: 'message' });
+  if (targets.routed) { run('UPDATE messages SET meta=? WHERE topic_id=? AND seq=?', JSON.stringify({ ...(m.meta ? JSON.parse(m.meta) : {}), routed: targets.routed }), topicId, seq); emitProject(t.project_id, { type: 'message-update', topic: topicId, seq }); }
   for (const u of mentions.users) if (u !== m.user_id) addNotification(u, t.project_id, topicId, seq, `${author} mentioned you in ${topicPath(t)}: ${m.body}`, { kind: 'mention', title: summarize(m.body) || 'Voice message', body: `${author} in #${t.name}: ${plain(m.body, 150)}`, tag: `t${topicId}` });
-  const recipients = new Map();
-  for (const r of all('SELECT at.agent_id FROM agent_topics at JOIN agents a ON a.id=at.agent_id WHERE at.topic_id=? AND a.active=1', topicId)) recipients.set(r.agent_id, false);
-  for (const a of mentions.agents) recipients.set(a, true);
-  if (m.agent_id) recipients.delete(m.agent_id);
-  queueWakes(topicId, recipients);
+  logWakes(t, targets);
+  queueWakes(topicId, targets.recipients);
 }
 
 // Title of a stored notification: its own, or (older ones) taken from the text after "...: ".
@@ -145,8 +210,8 @@ function queueWakes(topicId, recipients) {
       if (mention && a?.active && a.auto_wake && !wakeProblem(a)) requestWake(a, null, 'mentioned');
       continue;
     }
-    const cur = p.get(agentId) || { n: 0, mention: false };
-    p.set(agentId, { n: cur.n + 1, mention: cur.mention || mention });
+    const cur = p.get(agentId) || { n: 0, mention: false, routed: false };
+    p.set(agentId, { n: cur.n + 1, mention: cur.mention || mention === true, routed: cur.routed || mention === 'routed' });
   }
   if (!rounds.has(topicId)) startRound(topicId);
 }
@@ -165,8 +230,8 @@ function startRound(topicId) {
     round.woken.add(agentId);
     let r = released.get(agentId);
     if (!r) released.set(agentId, (r = new Map()));
-    const cur = r.get(topicId) || { n: 0, mention: false };
-    r.set(topicId, { n: cur.n + w.n, mention: cur.mention || w.mention });
+    const cur = r.get(topicId) || { n: 0, mention: false, routed: false };
+    r.set(topicId, { n: cur.n + w.n, mention: cur.mention || w.mention, routed: cur.routed || w.routed });
   }
   for (const agentId of round.woken) tryDeliver(agentId);
 }
@@ -198,7 +263,7 @@ function wakeLine(agentId) {
   if (r) for (const [topicId, w] of r) {
     const t = topicRow(topicId);
     if (!t) continue;
-    parts.push(`${w.n} new message${w.n === 1 ? '' : 's'} in ${topicPath(t)} (t${t.id})${w.mention ? ', mentioning you' : ''}`);
+    parts.push(`${w.n} new message${w.n === 1 ? '' : 's'} in ${topicPath(t)} (t${t.id})${w.mention ? ', mentioning you' : w.routed ? ', addressed to you: weclaude picked you to answer it' : ''}`);
   }
   const lines = directLines.get(agentId) || [];
   const text = [parts.length ? `${parts.join('; ')}.` : '', ...lines].filter(Boolean).join(' ');

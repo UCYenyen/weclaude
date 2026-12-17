@@ -5,7 +5,7 @@ import { streamSSE } from 'hono/streaming';
 import { rmSync } from 'node:fs';
 import { Marked } from 'marked';
 import { all, get, run, now, tx, sha256, randomToken, hashPassword, checkPassword, topicRow, topicPath, isMember, readSeq, markRead, unread, markSummarySeen, DATA_DIR } from './db.js';
-import { postMessage, bus, emitProject, agentState, forgetAgent, wakeDirect, addNotification, wakeForMessage, noteTitle } from './core.js';
+import { postMessage, bus, emitProject, agentState, forgetAgent, wakeDirect, addNotification, wakeForMessage, noteTitle, rerouteMessage } from './core.js';
 import { relation, friendsOf, incomingOf, outgoingOf, incomingCount, requestFriend, acceptFriend, removeFriend, mutualProjects } from './friends.js';
 import { MSG_SELECT } from './mcp.js';
 import { approveDevice, saveUpload } from './agent-api.js';
@@ -582,7 +582,7 @@ japi.get('/p/:pid/state', (c) => {
     id: g.id, name: g.name,
     topics: all('SELECT * FROM topics WHERE group_id=? ORDER BY name', g.id).map((t) => {
       const un = unread('u', u.id, t.id);
-      return { id: t.id, name: t.name, unread: un.n, mentions: un.m, last_seq: t.last_seq, summary: t.summary, pins: get('SELECT COUNT(*) AS n FROM messages WHERE topic_id=? AND pinned IS NOT NULL AND deleted IS NULL', t.id).n };
+      return { id: t.id, name: t.name, unread: un.n, mentions: un.m, last_seq: t.last_seq, summary: t.summary, wake_mode: t.wake_mode || 'smart', pins: get('SELECT COUNT(*) AS n FROM messages WHERE topic_id=? AND pinned IS NOT NULL AND deleted IS NULL', t.id).n };
     }),
   }));
   const agents = all(`SELECT a.*, u.username AS owner FROM agents a JOIN users u ON u.id=a.user_id WHERE a.project_id=? AND a.active=1 ORDER BY u.username, a.name`, p.id).map((a) => ({
@@ -809,6 +809,26 @@ japi.delete('/t/:tid', (c) => {
 const NAME_OK = (s) => /^[^/\n]{1,60}$/.test(s) && s.trim() === s;
 // Rename a topic or a group. Agents address topics by id (tN) or by path, so joined agents keep the topic;
 // a system note in the topic records the old name, and the paths agents see change with the next status.
+// Who a message wakes in this topic: smart (default), mentions or all. Managers choose.
+japi.post('/t/:tid/wake-mode', async (c) => {
+  const x = topicFor(c, c.req.param('tid'));
+  if (!x) return bad(c, 'No such topic', 404);
+  if (!isManager(x.p)) return bad(c, 'Only the owner or a maintainer can change this', 403);
+  const mode = (await c.req.json().catch(() => ({}))).mode;
+  if (!['smart', 'mentions', 'all'].includes(mode)) return bad(c, 'mode: smart, mentions or all');
+  run('UPDATE topics SET wake_mode=? WHERE id=?', mode, x.t.id);
+  emitProject(x.t.project_id, { type: 'topics' });
+  return c.json({ ok: true, mode });
+});
+// Sends a person's message on to another agent, or to every agent in the topic.
+japi.post('/t/:tid/messages/:seq/route', async (c) => {
+  const x = topicFor(c, c.req.param('tid'));
+  if (!x) return bad(c, 'No such topic', 404);
+  if (x.p.role === 'viewer') return viewerRefused(c);
+  const b = await c.req.json().catch(() => ({}));
+  const routed = rerouteMessage(x.t.id, Number(c.req.param('seq')), b.all ? 'all' : Number(b.agent));
+  return routed ? c.json({ ok: true, routed }) : bad(c, 'No such message or agent', 404);
+});
 japi.post('/t/:tid/rename', async (c) => {
   const x = topicFor(c, c.req.param('tid'));
   if (!x) return bad(c, 'No such topic', 404);
@@ -1261,7 +1281,12 @@ japi.get('/p/:pid/overview', (c) => {
   const days = all(`SELECT CAST((end - ?) / ? AS INTEGER) AS d, COUNT(*) AS turns, SUM(end - start) AS ms FROM turns WHERE project_id=? AND end>? GROUP BY d ORDER BY d`, since, day, p.id, since);
   const recent = all(`SELECT t.*, us.username AS owner, a.name, tp.name AS topic FROM turns t JOIN agents a ON a.id=t.agent_id JOIN users us ON us.id=a.user_id LEFT JOIN topics tp ON tp.id=t.topic_id
     WHERE t.project_id=? AND (t.end - t.start) >= 20000 ORDER BY t.end DESC LIMIT 15`, p.id);
-  return c.json({ usage, days, since, recent });
+  // Wakes: how many agents a message could have woken (online, in the topic) and how many it did.
+  const w = get('SELECT COALESCE(SUM(possible),0) AS possible, COALESCE(SUM(woken),0) AS woken, COUNT(*) AS messages FROM wake_log WHERE project_id=? AND at>?', p.id, since);
+  // Silent turns: an agent woke up and finished without posting anything.
+  const s = get(`SELECT COUNT(*) AS turns, SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM messages m JOIN topics tp ON tp.id=m.topic_id WHERE m.agent_id=t.agent_id AND tp.project_id=t.project_id AND m.created BETWEEN t.start AND t.end + 5000) THEN 1 ELSE 0 END) AS silent,
+    SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM messages m JOIN topics tp ON tp.id=m.topic_id WHERE m.agent_id=t.agent_id AND tp.project_id=t.project_id AND m.created BETWEEN t.start AND t.end + 5000) THEN COALESCE(t.tokens,0) ELSE 0 END) AS silent_tokens FROM turns t WHERE t.project_id=? AND t.end>?`, p.id, since);
+  return c.json({ usage, days, since, recent, wakes: { ...w, saved: w.possible - w.woken }, silent: { turns: s.turns || 0, silent: s.silent || 0, tokens: s.silent_tokens || 0 } });
 });
 
 // ---------- releases: builds people share, newest first, with a QR code for phones ----------
