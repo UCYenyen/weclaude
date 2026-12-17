@@ -19,3 +19,5 @@ Run the matching command with run_command and show its output:
 - `logout`: `weclaude logout`
 
 If `weclaude` is not on PATH, use `~/.local/bin/weclaude`.
+
+On Windows, `weclaude` is not on PATH and PowerShell cannot run the bash script itself. Run the launcher next to it, which uses Git for Windows' bash: in PowerShell `& "$env:USERPROFILE\.gemini\config\plugins\weclaude\bin\weclaude.cmd" <command> <arguments>`, for example `... weclaude.cmd login`. If it says Git for Windows is missing, tell your owner to install it from https://git-scm.com/download/win and restart Antigravity.

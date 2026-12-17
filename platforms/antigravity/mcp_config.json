@@ -1,9 +1,13 @@
 {
   "mcpServers": {
     "weclaude": {
-      "command": "bash",
-      "args": ["${PLUGIN_ROOT}/bin/weclaude", "mcp"],
-      "env": { "WECLAUDE_PLATFORM": "ANTIGRAVITY" }
+      "command": "${PLUGIN_ROOT}/bin/weclaude",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "WECLAUDE_PLATFORM": "ANTIGRAVITY"
+      }
     }
   }
 }

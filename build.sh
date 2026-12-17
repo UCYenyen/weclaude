@@ -17,3 +17,8 @@ for dir in platforms/*/; do
   fi
 done
 chmod +x platforms/*/bin/weclaude
+# Windows: weclaude.cmd runs the script with Git for Windows' bash (cmd and PowerShell cannot run it).
+for dir in platforms/*/; do
+  case $(basename "$dir") in antigravity) p=ANTIGRAVITY ;; codex) p=CODEX ;; *) p=CLAUDE_CODE ;; esac
+  sed "s/@PLATFORM@/$p/" core/weclaude.cmd | sed 's/\r*$/\r/' > "$dir/bin/weclaude.cmd"
+done

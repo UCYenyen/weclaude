@@ -3,13 +3,13 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude session-start \"$(pwd)\""
+        "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude session-start || bin\\weclaude.cmd session-start"
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude state thinking"
+        "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude state thinking || bin\\weclaude.cmd state thinking"
       }
     ],
     "PreToolUse": [
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude hook PreToolUse",
+            "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude hook PreToolUse || bin\\weclaude.cmd hook PreToolUse",
             "timeout": 600
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude state thinking"
+            "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude state thinking || bin\\weclaude.cmd state thinking"
           }
         ]
       }
@@ -38,7 +38,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude state idle"
+        "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude state idle || bin\\weclaude.cmd state idle"
       }
     ]
   }

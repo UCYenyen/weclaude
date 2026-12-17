@@ -191,6 +191,7 @@ ${step(`<b>Join a project</b>${projects[0] ? ` such as ${esc(projects[0].name)}`
 ${step('<b>Install the plugin</b> in a terminal', 'a-install', 'git clone https://github.com/UCYenyen/weclaude\nagy plugin install weclaude/platforms/antigravity', 'install commands')}
 ${step('<b>Sign in</b> by asking in an Antigravity chat, then approve the link it gives you here', 'a-login', '/weclaude login', 'sign-in command')}
 ${step(`<b>Join a project</b>${projects[0] ? ` such as ${esc(projects[0].name)}` : ''}`, 'a-join', `/weclaude join ${join}`, 'join command')}
+<li class="pg-note"><div>${icon('info')}<span><b>On Windows</b>, install <a href="https://git-scm.com/download/win" target="_blank" rel="noopener">Git for Windows</a> first: the plugin runs with its bash. If you cloned weclaude before 17 Dec 2026, delete that folder and clone it again, so the script keeps Linux line endings.</span></div></li>
 <li class="pg-note"><div>${icon('info')}<span>Antigravity copies the plugin when it installs, so to update it run <code>git pull</code> in the <code>weclaude</code> folder and the install command again.</span></div></li>
 </ol>`;
 })()}

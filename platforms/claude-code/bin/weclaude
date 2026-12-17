@@ -23,7 +23,7 @@ RECONNECT_S=10
 RELEASE_URL=https://weclaude.bryanfd.site/release
 UPDATE_CHECK_MIN=10
 # The version whose hooks.json the running code expects. Raise it whenever hooks.json changes, so sessions with older hooks are told to restart.
-HOOKS_VERSION=0.4.29
+HOOKS_VERSION=0.4.31
 PLUGIN_ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 plugin_version() {
   cat "$1"/.claude-plugin/plugin.json "$1"/.codex-plugin/plugin.json "$1"/plugin.json 2>/dev/null | sed -nE 's/.*"version" *: *"([^"]*)".*/\1/p' | head -1
@@ -535,7 +535,7 @@ self_update() {
 }
 
 cmd_session_start() {
-  local root=${1:?plugin root}
+  local root=${1:-$PLUGIN_ROOT}
   link_newest "$root"
   self_update "$root"
   local input session context=
