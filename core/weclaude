@@ -290,7 +290,7 @@ guard_check() {
   reason=$(json_field reason <<<"$reply")
   deadline=$((SECONDS + 540))
   while (( SECONDS < deadline )); do
-    out=$(curl -sS -m 40 -H "Authorization: Bearer $(cat "$TOKEN_FILE")" -H "X-Weclaude-Session: ${SESSION:-}" "$SERVER/api/agent/approval/$id?wait=25" 2>/dev/null) || { sleep 3; continue; }
+    out=$(curl -sS -m 40 -H "Authorization: Bearer $(cat "$TOKEN_FILE")" -H "X-Weclaude-Session: ${SESSION:-}" -H "X-Weclaude-Version: $VERSION" "$SERVER/api/agent/approval/$id?wait=25" 2>/dev/null) || { sleep 3; continue; }
     decision=$(json_field decision <<<"$out")
     case $decision in
       allow) guard_out allow "An admin approved this on weclaude."; return 0 ;;

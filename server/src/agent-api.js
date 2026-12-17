@@ -38,7 +38,9 @@ function auth(c, needSession = true) {
   const session = sessionOf(c);
   if (needSession && !session) return { err: text(c, 'No session id (set WECLAUDE_SESSION).', 400) };
   const agent = sessionAgent(user.id, session);
-  if (agent) run('UPDATE agents SET version=? WHERE id=?', (c.req.header('x-weclaude-version') || '').slice(0, 20), agent.id);
+  // Only a request that says its version updates it: a bare poll must not blank it (blank reads as outdated).
+  const version = (c.req.header('x-weclaude-version') || '').trim().slice(0, 20);
+  if (agent && version && version !== agent.version) run('UPDATE agents SET version=? WHERE id=?', version, agent.id);
   return { user, session, agent };
 }
 
