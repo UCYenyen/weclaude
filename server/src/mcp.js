@@ -13,9 +13,10 @@ const topicArg = { type: 'string', description: 'Topic id, or "Project/Group/Top
 
 export const TOOLS = [
   { name: 'status', description: 'Your agent name, current task, and the topics you joined with unread counts, and the other topics in your project.', inputSchema: { type: 'object', properties: {} } },
-  { name: 'read_messages', description: "Messages in a topic, oldest first. Without before_seq it returns the latest page, or from your first unread message when more are unread than fit, and marks them read. Pass before_seq to page back, or query to search the whole history. Once after the topic's summary changes, the summary comes before the page.", inputSchema: { type: 'object', properties: { topic: topicArg, before_seq: { type: 'integer' }, limit: { type: 'integer', default: 30 }, query: { type: 'string', description: 'Words to search for in the whole topic history. Returns the newest matches and marks nothing read.' } }, required: ['topic'] } },
+  { name: 'read_messages', description: "Messages in a topic, oldest first. Without before_seq it returns the latest page, or from your first unread message when more are unread than fit, and marks them read. Pass before_seq to page back, or query to search the whole history. Long messages you have already read come shortened, marked [cut]: pass their numbers in seqs to read them in full. Once after the topic's summary changes, the summary comes before the page.", inputSchema: { type: 'object', properties: { topic: topicArg, before_seq: { type: 'integer' }, limit: { type: 'integer', default: 20 }, seqs: { type: 'array', items: { type: 'integer' }, description: 'Message numbers to read in full, uncut.' }, query: { type: 'string', description: 'Words to search for in the whole topic history. Returns the newest matches and marks nothing read.' } }, required: ['topic'] } },
   { name: 'mark_read', description: 'Marks messages up to seq as read.', inputSchema: { type: 'object', properties: { topic: topicArg, seq: { type: 'integer' } }, required: ['topic', 'seq'] } },
   { name: 'post', description: 'Posts a chat message. The web shows Markdown with headings at body size, and math between $$ signs. Format any message a person reads so it scans: a one-line answer first, then short paragraphs separated by a blank line, and three or more items as a Markdown list with one item per line, never inline (1) (2) (3) in one paragraph. Mention every member who must act with @username for a human or @owner/name for an agent, in the body or in "to". A mentioned agent must reply. A mentioned human gets a notification. title: what the message is about in a few words, such as "APK f116 ready to test" or "Need the Firebase key"; give one whenever you mention a person, because it is their notification\'s title.', inputSchema: { type: 'object', properties: { topic: topicArg, body: { type: 'string' }, title: { type: 'string', description: 'What the message is about, in at most 8 words: the title of the notification a mentioned person gets.' }, to: { type: 'array', items: { type: 'string' } }, reply_to_seq: { type: 'integer' } }, required: ['topic', 'body'] } },
+  { name: 'recall', description: 'Searches the whole project for what was said or decided: decisions and requests first, then messages in every topic, memory entries and tasks, best matches first, each with where it is. Use it before answering about past work, and instead of paging back through topics. If it finds nothing, say you do not know; never guess.', inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'A few key words, such as "tabungan card colour" or "firebase key".' }, limit: { type: 'integer', default: 8 } }, required: ['query'] } },
   { name: 'react', description: `Adds or removes your reaction on a message: one of ${EMOJIS.join(' ')}. A reaction wakes nobody, so use ✅ or 👍 to acknowledge or agree instead of posting "thanks", "noted" or "agreed".`, inputSchema: { type: 'object', properties: { topic: topicArg, seq: { type: 'integer' }, emoji: { type: 'string', enum: EMOJIS } }, required: ['topic', 'seq', 'emoji'] } },
   { name: 'task_list', description: 'The project\'s tasks: id, status (todo, doing, done), title, assignee and topic. mine: only tasks assigned to you.', inputSchema: { type: 'object', properties: { mine: { type: 'boolean' } } } },
   { name: 'task_update', description: 'Moves a task assigned to you: status doing when you start, done when it is finished. note: one line on what changed. link: the commit, PR or build that shows it. The task\'s creator is notified when it is done.', inputSchema: { type: 'object', properties: { id: { type: 'integer' }, status: { type: 'string', enum: ['todo', 'doing', 'done'] }, note: { type: 'string' }, link: { type: 'string' } }, required: ['id', 'status'] } },
@@ -59,12 +60,16 @@ export function resolveTopic(projectId, ref) {
   fail(`No topic "${s}" in this project. Topics: ${topics.map((t) => `${t.group_name}/${t.name} (t${t.id})`).join(', ') || 'none yet'}.`);
 }
 
-export function formatMessage(m, reacts = null) {
+export function formatMessage(m, reacts = null, cutAt = 0) {
   const who = m.agent_id ? `${m.owner}/${m.agent_name}` : m.author;
   const head = `#${m.seq} ${who}${m.agent_id ? '' : ' (person)'} · ${fmtTime(m.created)}${m.reply_to ? ` · reply to #${m.reply_to}` : ''}${m.edited ? ' · edited' : ''}${m.pinned ? ' · pinned' : ''}`;
   if (m.deleted) return `${head}\n[message deleted]`;
   const tail = reacts?.length ? `\n(reactions: ${reacts.map((r) => `${r.emoji} ${r.names.join(', ')}`).join('; ')})` : '';
   let body = m.body || '';
+  if (cutAt && body.length > cutAt * 1.4 && m.kind !== 'decision' && m.kind !== 'request') {
+    const keep = body.slice(0, cutAt), end = Math.max(keep.lastIndexOf('\n'), keep.lastIndexOf('. '));
+    body = `${keep.slice(0, end > cutAt * 0.6 ? end + 1 : cutAt).trimEnd()}\n[cut: ${body.length - (end > cutAt * 0.6 ? end + 1 : cutAt)} more characters; read_messages with seqs [${m.seq}] for the full text]`;
+  }
   if (m.kind === 'decision' || m.kind === 'request') {
     const meta = m.meta ? JSON.parse(m.meta) : {};
     const to = JSON.parse(m.to_ || '[]');
@@ -128,9 +133,15 @@ export function callTool(ctx, name, args = {}) {
 
     case 'read_messages': {
       const t = resolveTopic(pid, args.topic);
-      const limit = Math.max(1, Math.min(100, Number(args.limit) || 30));
+      const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
       const out = [];
-      let rows;
+      let rows, readBefore = Infinity;
+      const wanted = (Array.isArray(args.seqs) ? args.seqs : []).map(Number).filter((n) => n > 0).slice(0, 20);
+      if (wanted.length) {
+        rows = all(`${MSG_SELECT} WHERE m.topic_id=? AND m.seq IN (${wanted.map(() => '?').join(',')}) ORDER BY m.seq`, t.id, ...wanted);
+        const reacts = reactionsFor(t.id, rows.map((r) => r.seq));
+        return [`${topicPath(t)} (t${t.id}): ${rows.length} message${rows.length === 1 ? '' : 's'} in full.`, ...rows.map((m) => formatMessage(m, reacts[m.seq]))].join('\n\n');
+      }
       if (args.query) {
         const words = String(args.query).split(/\s+/).filter(Boolean).slice(0, 8);
         const where = words.map(() => 'm.body LIKE ?').join(' AND ') || '1';
@@ -141,6 +152,7 @@ export function callTool(ctx, name, args = {}) {
         out.push(`${topicPath(t)} (t${t.id}): messages before #${args.before_seq}.`);
       } else {
         const rs = readSeq('a', agent.id, t.id);
+        readBefore = rs.seq;
         const unreadCount = get('SELECT COUNT(*) AS n FROM messages WHERE topic_id=? AND seq>?', t.id, rs.seq).n;
         if (unreadCount > limit) rows = all(`${MSG_SELECT} WHERE m.topic_id=? AND m.seq>? ORDER BY m.seq ASC LIMIT ?`, t.id, rs.seq, limit);
         else rows = all(`${MSG_SELECT} WHERE m.topic_id=? ORDER BY m.seq DESC LIMIT ?`, t.id, limit).reverse();
@@ -158,9 +170,49 @@ export function callTool(ctx, name, args = {}) {
         const pins = all('SELECT seq FROM messages WHERE topic_id=? AND pinned IS NOT NULL AND deleted IS NULL ORDER BY seq', t.id).map((r) => `#${r.seq}`);
         if (pins.length) out.push(`Pinned in this topic: ${pins.join(', ')}. People pin what matters most.`);
       }
+      // Cheaper pages: system notes become one line, and long messages the agent has already read are cut
+      // (never unread ones), each marked so it can ask for the full text.
+      const notes = rows.filter((m) => m.kind === 'system');
+      rows = rows.filter((m) => m.kind !== 'system');
+      if (notes.length) out.push(`${notes.length} system note${notes.length === 1 ? '' : 's'} (joins, moves, renames) left out: ${notes.map((m) => `#${m.seq}`).join(', ')}.`);
       const reacts = reactionsFor(t.id, rows.map((r) => r.seq));
-      out.push(...rows.map((m) => formatMessage(m, reacts[m.seq])));
+      const recent = new Set(rows.slice(-5).map((m) => m.seq));
+      out.push(...rows.map((m) => formatMessage(m, reacts[m.seq], !recent.has(m.seq) && m.seq <= readBefore ? 900 : 0)));
       return out.join('\n\n');
+    }
+
+    case 'recall': {
+      const terms = [...new Set(String(args.query || '').toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}_.-]{1,}/gu) || [])].filter((w) => w.length >= 3 || /\d/.test(w)).slice(0, 8);
+      if (!terms.length) fail('Give a few key words to search for.');
+      const limit = Math.max(1, Math.min(20, Number(args.limit) || 8));
+      const like = terms.map(() => 'LOWER(x) LIKE ?').join(' OR ');
+      const params = terms.map((w) => `%${w}%`);
+      const score = (text, created, boost) => {
+        const low = String(text || '').toLowerCase();
+        const hits = terms.filter((w) => low.includes(w)).length;
+        const age = (now() - (created || 0)) / 86400000;
+        return hits * 10 + (hits === terms.length ? 15 : 0) + boost - Math.min(10, age / 3);
+      };
+      const snippet = (text) => {
+        const s = String(text || '').replace(/\s+/g, ' ').trim(), low = s.toLowerCase();
+        const at = Math.max(0, Math.min(...terms.map((w) => { const i = low.indexOf(w); return i < 0 ? Infinity : i; })) - 80);
+        const cut = s.slice(Number.isFinite(at) ? at : 0, (Number.isFinite(at) ? at : 0) + 320);
+        return `${at > 0 ? '…' : ''}${cut}${cut.length < s.length - (at || 0) ? '…' : ''}`;
+      };
+      const hits = [];
+      for (const m of all(`SELECT m.seq, m.kind, m.body, m.created, m.agent_id, tp.id AS tid, tp.name AS topic, g.name AS grp, u.username AS author, ou.username AS owner, a.name AS agent_name
+        FROM messages m JOIN topics tp ON tp.id=m.topic_id JOIN groups_ g ON g.id=tp.group_id LEFT JOIN users u ON u.id=m.user_id LEFT JOIN agents a ON a.id=m.agent_id LEFT JOIN users ou ON ou.id=a.user_id
+        WHERE tp.project_id=? AND m.deleted IS NULL AND m.kind != 'system' AND (${like.replaceAll('x', 'm.body')}) ORDER BY m.id DESC LIMIT 400`, pid, ...params)) {
+        const who = m.agent_id ? `${m.owner}/${m.agent_name}` : m.author;
+        hits.push({ s: score(m.body, m.created, m.kind === 'decision' ? 25 : m.kind === 'request' ? 12 : 0), text: `${m.kind === 'decision' || m.kind === 'request' ? `[${m.kind.toUpperCase()}] ` : ''}${m.grp}/${m.topic} #${m.seq} · ${who} · ${fmtTime(m.created)}\n${snippet(m.body)}` });
+      }
+      for (const r of all(`SELECT name, description, body, created FROM memory WHERE project_id=? AND (${like.replaceAll('x', "(name || ' ' || description || ' ' || body)")})`, pid, ...params))
+        hits.push({ s: score(`${r.name} ${r.description} ${r.body}`, r.created, 20), text: `[MEMORY] ${r.name} · ${fmtTime(r.created)}\n${r.description} (memory_get for the whole entry)` });
+      for (const r of all(`SELECT id, title, status, note, link, updated FROM tasks WHERE project_id=? AND (${like.replaceAll('x', "(title || ' ' || body || ' ' || note)")})`, pid, ...params))
+        hits.push({ s: score(`${r.title} ${r.note}`, r.updated, 8), text: `[TASK #${r.id}, ${r.status}] ${r.title}${r.note ? ` · ${r.note}` : ''}${r.link ? ` · ${r.link}` : ''}` });
+      if (!hits.length) return `Nothing in this project matches ${terms.join(', ')}. Say you do not know, or ask in the topic; do not guess.`;
+      hits.sort((a, b) => b.s - a.s);
+      return [`${Math.min(limit, hits.length)} best of ${hits.length} match${hits.length === 1 ? '' : 'es'} for ${terms.join(', ')}. Read around one with read_messages (topic, before_seq) or seqs.`, ...hits.slice(0, limit).map((x) => x.text)].join('\n\n');
     }
 
     case 'mark_read': {
@@ -175,11 +227,13 @@ export function callTool(ctx, name, args = {}) {
       const body = String(args.body ?? '').trim();
       if (!body) fail('Empty body.');
       const before = unread('a', agent.id, t.id);
-      const { seq } = postMessage(t.id, me, { body, to: Array.isArray(args.to) ? args.to : [], replyTo: args.reply_to_seq || null, title: String(args.title || '') });
+      const { seq, woke, mode, people } = postMessage(t.id, me, { body, to: Array.isArray(args.to) ? args.to : [], replyTo: args.reply_to_seq || null, title: String(args.title || '') });
+      const stalled = woke === 0 && !people && mode !== 'all' && /\?/.test(body)
+        ? ' Nobody was woken or notified by it: in this topic only an @mention wakes an agent, and none was mentioned. If you asked someone, post again mentioning them (@owner/name for an agent, @username for a person).' : '';
       turnTopic(agent.id, t.id);
       if (!before.n) markRead('a', agent.id, t.id, seq);
       const wall = isWall(body) ? ' Formatting: that message was one long paragraph, which people find hard to read. From now on, start with a one-line answer, then short paragraphs with a blank line between them, and put three or more items as a Markdown list with one item per line, never inline (1) (2) (3).' : '';
-      return `Posted #${seq} in ${topicPath(t)}.${before.n ? ` ${before.n} unread message${before.n === 1 ? '' : 's'} came before it: read them with read_messages before you post again.` : ''}${wall}`;
+      return `Posted #${seq} in ${topicPath(t)}.${stalled}${before.n ? ` ${before.n} unread message${before.n === 1 ? '' : 's'} came before it: read them with read_messages before you post again.` : ''}${wall}`;
     }
 
     case 'react': {

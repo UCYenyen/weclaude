@@ -94,7 +94,7 @@ export function postMessage(topicId, author, { body = '', to = [], replyTo = nul
   }
   emitProject(t.project_id, { type: 'message', topic: topicId, seq: msg.seq });
   if (targets) { logWakes(t, targets); queueWakes(topicId, targets.recipients); }
-  return msg;
+  return { ...msg, woke: targets ? targets.recipients.size : null, mode: targets?.mode || t.wake_mode || 'smart', people: mentions.users.size };
 }
 
 // ---------- who a message wakes ----------
