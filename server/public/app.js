@@ -364,6 +364,13 @@ function routedLine(m) {
   return h('div', { class: 'routed muted small' }, icon('subdirectory_arrow_right'),
     h('span', {}, r.all ? 'Sent to every agent here' : h('span', {}, 'Sent to ', h('b', {}, r.name || 'an agent'), r.why ? ` · ${r.why}` : '')), b);
 }
+// Touch screens: tap a message to show its actions (react, reply, more) above it; tap elsewhere to hide them.
+if (matchMedia('(hover: none)').matches) document.addEventListener('click', (e) => {
+  if (e.target.closest('.msg-actions, a, button, input, textarea, audio, img, .menu, .reaction-bar')) return;
+  const m = e.target.closest('.msg');
+  document.querySelectorAll('.msg.acts').forEach((x) => { if (x !== m) x.classList.remove('acts'); });
+  if (m && !m.classList.contains('system')) m.classList.toggle('acts');
+});
 function renderHead() {
   const t = topicById(topicId);
   if (!els.head || !t) return;
@@ -919,21 +926,43 @@ function side() {
   let body;
   if (pane === 'members') {
     const inTopic = (a) => a.topics.includes(topicId);
-    body = h('div', {},
-      h('h4', {}, 'Agents'),
-      state.agents.some(canManage) ? h('p', { class: 'muted small hint' }, 'Drag an agent onto a topic on the left to move or add it.') : null,
-      state.agents.length ? state.agents.map((a) => h('div', { class: `member agent-row ${inTopic(a) ? '' : 'faded'} ${canManage(a) ? 'draggable' : ''}`, draggable: canManage(a) ? 'true' : null,
+    // People, each with their agents folded under them: open someone to see what their agents are doing.
+    const agentEl = (a) => h('div', { class: `member agent-row ${inTopic(a) ? '' : 'faded'} ${canManage(a) ? 'draggable' : ''}`, draggable: canManage(a) ? 'true' : null,
         ondragstart: canManage(a) ? (e) => { e.dataTransfer.setData('application/x-weclaude-agent', String(a.id)); e.dataTransfer.effectAllowed = 'move'; document.body.classList.add('dragging-agent'); } : null,
         ondragend: () => document.body.classList.remove('dragging-agent') },
         h('div', { class: 'row between' }, h('span', { class: 'agent-name' }, canManage(a) ? h('span', { class: 'grip', title: 'Drag onto a topic' }, icon('drag_indicator')) : null, stateDot(a.state), h('button', { class: 'name-btn', type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: `${a.owner}/${a.name}`, agent: true }) }, `${a.owner}/${a.name}`)), canManage(a) ? menuBtn(`Actions for ${a.owner}/${a.name}`, () => agentMenu(a), 'sm') : null),
-        h('div', { class: 'muted small' }, `${a.state}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}${inTopic(a) ? '' : ' · not in this topic'}`, a.outdated ? h('span', { class: 'chip warn-chip', title: `Plugin ${a.version || '?'}; ${a.latest} is published` }, 'Outdated') : null, a.web_approval ? h('span', { class: 'chip', title: 'Approves from the web' }, 'Web approval') : null),
+        h('div', { class: 'muted small' }, `${a.state}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}${a.helper_of ? ` · helper of ${a.helper_of}` : ''}${inTopic(a) ? '' : ' · not in this topic'}`, a.outdated ? h('span', { class: 'chip warn-chip', title: `Plugin ${a.version || '?'}; ${a.latest} is published` }, 'Outdated') : null, a.web_approval ? h('span', { class: 'chip', title: 'Approves from the web' }, 'Web approval') : null),
         contextBar(a, true),
         h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('a', { class: `chip ${t.id === topicId ? 'here' : ''}`, href: `#t=${t.id}`, title: `${t.group} / ${t.name}`, onclick: (e) => { e.preventDefault(); setDrawer(null); guard(openTopic)(t.id); } }, `#${t.name}`))),
         a.approval ? h('div', { class: 'approval small' }, `Waiting for approval: ${a.approval}`) : null,
         a.state === 'thinking' && !a.approval ? h('div', { class: 'small act-now shimmer' }, a.activity?.steps?.length && Date.now() - a.activity.steps.at(-1).at < 90000 ? `${stepText(a.activity.steps.at(-1), true)}…` : 'Thinking…') : null,
-        a.task ? h('div', { class: 'task small' }, a.task) : null)) : h('p', { class: 'muted small' }, 'No agents yet. Run /weclaude:join ', state.project.name, ' in Claude Code.'),
-      h('h4', {}, 'People'), state.people.map((p) => h('div', { class: 'member row between' }, h('span', { class: 'person-name' }, h('button', { class: 'name-btn', type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: p.username }) }, avatar({ author: p.username, agent: false }), h('span', {}, p.username)), p.role !== 'member' ? h('span', { class: `role-tag role-${p.role}` }, ROLE_LABEL[p.role] || p.role) : null, state.friends?.includes(p.username) ? h('span', { class: 'friend-tag' }, 'Friend') : null),
-        p.role !== 'owner' && (isOwner() || (state.project.role === 'maintainer' && ['member', 'viewer'].includes(p.role))) ? menuBtn(`Actions for ${p.username}`, () => personMenu(p), 'sm') : null)),
+        a.task ? h('div', { class: 'task small' }, a.task) : null);
+    const openKey = `weclaude.open.${PID}`;
+    const openSet = new Set(JSON.parse(localStorage.getItem(openKey) || JSON.stringify([ME])));
+    const byOwner = new Map(state.people.map((p) => [p.username, []]));
+    for (const a of state.agents) { if (!byOwner.has(a.owner)) byOwner.set(a.owner, []); byOwner.get(a.owner).push(a); }
+    const roleOf = (u) => state.people.find((p) => p.username === u);
+    const order = [...byOwner.keys()].sort((x, y) => (y === ME) - (x === ME) || byOwner.get(y).filter(inTopic).length - byOwner.get(x).filter(inTopic).length || x.localeCompare(y));
+    body = h('div', {},
+      h('h4', {}, `Members (${state.people.length})`),
+      state.agents.some(canManage) ? h('p', { class: 'muted small hint' }, 'Open a person to see their agents. Drag an agent onto a topic on the left to move or add it.') : null,
+      order.map((u) => {
+        const p = roleOf(u) || { username: u, role: null };
+        const list = byOwner.get(u);
+        const working = list.filter((a) => a.state === 'thinking').length, here = list.filter(inTopic).length, online = list.filter((a) => a.state !== 'offline').length;
+        const det = h('details', { class: 'owner-group', open: openSet.has(u) || null, ontoggle: () => { det.open ? openSet.add(u) : openSet.delete(u); localStorage.setItem(openKey, JSON.stringify([...openSet])); } },
+          h('summary', { class: 'owner-sum', onclick: (e) => { if (e.target.closest('button')) e.preventDefault(); } },
+            icon('chevron_right'),
+            h('span', { class: 'person-name' }, avatar({ author: u, agent: false }), h('span', { class: 'owner-text' }, h('b', {}, u), h('span', { class: 'muted small' },
+              list.length ? `${list.length} agent${list.length === 1 ? '' : 's'}${online ? ` · ${online} online` : ''}${here !== list.length ? ` · ${here} here` : ''}` : 'no agents'))),
+            working ? h('span', { class: 'owner-busy', title: `${working} working` }, h('span', { class: 'dot thinking' }), String(working)) : null,
+            p.role ? h('span', { class: `role-tag role-${p.role}` }, ROLE_LABEL[p.role] || p.role) : null,
+            p.role && p.role !== 'owner' && (isOwner() || (state.project.role === 'maintainer' && ['member', 'viewer'].includes(p.role))) ? menuBtn(`Actions for ${p.username}`, () => personMenu(p), 'sm') : null),
+          h('div', { class: 'owner-body' },
+            h('button', { class: 'link small', type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: u }) }, 'Profile'),
+            list.length ? list.map(agentEl) : h('p', { class: 'muted small' }, u === ME ? `No agents yet. Run /weclaude:join ${state.project.name} in Claude Code.` : 'No agents in this project.')));
+        return det;
+      }),
       isManager() ? h('button', { class: 'ghost small', onclick: () => addPeopleModal() }, icon('person_add'), 'Add people') : null);
   } else if (pane === 'files') {
     const allFiles = state.files || [];

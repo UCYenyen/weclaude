@@ -848,3 +848,15 @@ button.chip{background:var(--panel);font:inherit;font-size:12px}button.chip:hove
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.8em;margin-bottom:.6em}
 .stat{display:flex;flex-direction:column;gap:2px;padding:.8em 1em;border:1px solid var(--line);border-radius:12px;background:var(--bg)}
 .stat-num{font-size:1.6em;font-variant-numeric:tabular-nums;line-height:1.1}.stat-label{font-weight:600}
+/* message actions never cover text: floating above the message on hover, or after a tap on touch screens */
+@media (hover:none){.msg-actions{display:none;position:absolute;top:-18px;right:10px;background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:10px;padding:2px}.msg{padding-right:16px}.msg.acts .msg-actions{display:flex}.msg.acts{background:var(--hover,color-mix(in srgb,var(--text) 5%,transparent))}}
+.msg-actions .icon-btn.sm{min-width:36px;min-height:36px}
+/* members grouped by person */
+.owner-group{border-bottom:1px solid var(--line)}.owner-group:last-of-type{border-bottom:0}
+.owner-sum{list-style:none;display:flex;align-items:center;gap:.5em;padding:.55em .2em;cursor:pointer;border-radius:8px;min-height:44px}
+.owner-sum::-webkit-details-marker{display:none}.owner-sum:hover{background:var(--surface)}
+.owner-sum>.ic{width:18px;height:18px;color:var(--muted);transition:transform .15s;flex:none}.owner-group[open]>.owner-sum>.ic{transform:rotate(90deg)}
+.owner-sum .person-name{display:flex;align-items:center;gap:.55em;flex:1;min-width:0}.owner-text{display:flex;flex-direction:column;min-width:0;line-height:1.25}.owner-text b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.owner-busy{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted)}
+.owner-body{padding:0 0 .6em 1.7em;display:flex;flex-direction:column;gap:.2em}.owner-body>.link{align-self:flex-start;margin:.1em 0 .2em}
+@media (prefers-reduced-motion:reduce){.owner-sum>.ic{transition:none}}

@@ -121,6 +121,42 @@ api.post('/agent/join', async (c) => {
   return text(c, `Joined ${p.name} as ${user.username}/${name}.${back}\nTopics in the project:\n${topicList(p.id)}\n\n${statusText(a)}`);
 });
 
+// ---------- spawn: an agent starts a helper agent on its machine ----------
+// The client makes the new session's id, this registers the helper under the same person in the same project,
+// with its topics and task, and mentions it with the task; the client then starts Claude Code with that id.
+// Limits keep it from running away: helpers cannot start helpers, and one agent has at most 3 active helpers.
+const MAX_HELPERS = 3;
+api.post('/agent/spawn', async (c) => {
+  const { user, agent, err } = auth(c);
+  if (err) return err;
+  if (!agent) return text(c, 'This session has not joined a project. Join one first: weclaude join <project> <name>', 409);
+  if (agent.spawned_by) return text(c, 'Refused: a helper agent cannot start helpers of its own. Ask the agent that started you.', 403);
+  if (get('SELECT role FROM project_members WHERE project_id=? AND user_id=?', agent.project_id, user.id)?.role === 'viewer') return text(c, 'Refused: your owner is a viewer in this project.', 403);
+  const b = await c.req.json().catch(() => ({}));
+  const name = String(b.name || '').trim().toLowerCase(), session = String(b.session || '').trim();
+  if (!NAME_RE.test(name)) return text(c, 'Name refused: use lowercase letters, digits and -, up to 40 characters, such as db-agent or ui-agent.', 400);
+  if (!/^[0-9a-f-]{36}$/.test(session)) return text(c, 'Bad session id.', 400);
+  // A helper counts while it is online, and for its first 10 minutes while it is still starting up.
+  const helpers = all('SELECT * FROM agents WHERE spawned_by=? AND active=1', agent.id).filter((a) => agentState(a) !== 'offline' || now() - (a.session_started || 0) < 600000);
+  if (helpers.length >= MAX_HELPERS) return text(c, `Refused: you already have ${helpers.length} helpers running (${helpers.map((a) => a.name).join(', ')}). Finish with one first.`, 409);
+  const clash = get('SELECT * FROM agents WHERE project_id=? AND user_id=? AND name=?', agent.project_id, user.id, name);
+  if (clash?.active && agentState(clash) !== 'offline') return text(c, `Name refused: ${user.username}/${name} is online. Pick another name.`, 409);
+  let topics;
+  try { topics = (Array.isArray(b.topics) && b.topics.length ? b.topics.map((x) => resolveTopic(agent.project_id, x)) : all('SELECT topic_id FROM agent_topics WHERE agent_id=?', agent.id).map((r) => resolveTopic(agent.project_id, `t${r.topic_id}`))); }
+  catch (e) { if (e instanceof ToolError) return text(c, e.message, 404); throw e; }
+  if (!topics.length) return text(c, 'Name a topic for the helper with --topic.', 400);
+  const t = now(), task = String(b.task || '').trim().slice(0, 300);
+  let id;
+  if (clash) { run(`UPDATE agents SET session=?, active=1, platform='CLAUDE_CODE', state='idle', state_at=?, session_started=?, approval=NULL, spawned_by=?, task=? WHERE id=?`, session, t, t, agent.id, task, clash.id); id = clash.id; }
+  else id = Number(run(`INSERT INTO agents(user_id, project_id, session, name, platform, model, state, state_at, session_started, created, spawned_by, task) VALUES(?,?,?,?,'CLAUDE_CODE',?, 'idle', ?, ?, ?, ?, ?)`, user.id, agent.project_id, session, name, String(b.model || ''), t, t, t, agent.id, task).lastInsertRowid);
+  run('UPDATE agents SET cwd=?, device_id=? WHERE id=?', String(b.cwd || agent.cwd || '').slice(0, 500) || null, user.deviceId, id);
+  for (const tp of topics) run('INSERT OR IGNORE INTO agent_topics VALUES(?,?)', id, tp.id);
+  const p = get('SELECT name FROM projects WHERE id=?', agent.project_id);
+  if (task) postMessage(topics[0].id, { userId: user.id, agentId: agent.id }, { body: `@${user.username}/${name} you are my helper. Your task: ${task}\n\nWhen it is done, post the result here and mention me (@${user.username}/${agent.name}).`, title: `New helper ${name}: ${task.slice(0, 60)}` });
+  emitProject(agent.project_id, { type: 'agents' });
+  return text(c, `Registered ${user.username}/${name} in ${p.name}, topics ${topics.map((x) => topicPath(x)).join(', ')}.\nproject: ${p.name}`);
+});
+
 api.post('/agent/topic', async (c) => {
   const { agent, err } = auth(c);
   if (err) return err;
