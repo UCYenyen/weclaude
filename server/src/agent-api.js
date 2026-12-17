@@ -8,7 +8,7 @@ import { postMessage, addWatcher, turnEnded, forgetAgent, emitProject, addNotifi
 import { stepFromHook, turnStart, turnStep, turnEnd, activityOf, forgetActivity } from './activity.js';
 import { createApproval, waitDecision, closePending, describe } from './approvals.js';
 import { outdated, updateText, latestVersion } from './versions.js';
-import { nextWake, finishWake } from './wake.js';
+import { nextWake, finishWake, contextMax } from './wake.js';
 import { classify, normalizeCall } from './guard.js';
 
 const emitActivity = (agent) => emitProject(agent.project_id, { type: 'activity', agent: agent.id, activity: activityOf(agent.id) });
@@ -244,7 +244,13 @@ api.post('/agent/state', async (c) => {
   const state = body.state === 'thinking' ? 'thinking' : 'idle';
   // Claude Code reports its context use at the end of a turn (input + cache + output tokens of the last reply).
   const ctx = Number(body.context) || 0;
-  if (ctx > 0) run('UPDATE agents SET context_tokens=?, context_model=?, context_at=? WHERE id=?', Math.min(ctx, 5e6), String(body.model || agent.context_model || '').slice(0, 80), now(), agent.id);
+  // The transcript names the model but not its window (a 1M-token session reads "claude-sonnet-5-5" too), so a
+  // session that ever went past 200k is known to have the 1M window, and keeps it.
+  if (ctx > 0) {
+    const model = String(body.model || agent.context_model || '').slice(0, 80);
+    const win = Math.max(agent.context_window || 0, contextMax(model), ctx > 200000 ? 1000000 : 0);
+    run('UPDATE agents SET context_tokens=?, context_model=?, context_at=?, context_window=? WHERE id=?', Math.min(ctx, 5e6), model, now(), win, agent.id);
+  }
   const approval = body.approval ? String(body.approval).slice(0, 500) : null;
   run('UPDATE agents SET state=?, state_at=?, approval=? WHERE id=?', state, now(), approval, agent.id);
   const changed = state === 'thinking' ? turnStart(agent.id) : turnEnd(agent.id);

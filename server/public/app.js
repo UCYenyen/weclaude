@@ -724,10 +724,10 @@ function renderActivity() {
   const nameBtn = (a) => h('button', { class: 'link working-name', type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: `${a.owner}/${a.name}`, agent: true }) }, a.name);
   const working = busy.filter((a) => !a.approval);
   els.working.hidden = false;
-  els.working.replaceChildren(
+  els.working.replaceChildren(...[
     working.length ? h('span', { class: 'working-line' }, h('span', { class: 'dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
       ...working.flatMap((a, i) => [i ? (i === working.length - 1 ? ' and ' : ', ') : '', nameBtn(a)]), working.length === 1 ? ' is working…' : ' are working…') : null,
-    waiting.length ? h('span', { class: 'working-line warn' }, icon('lock'), ...waiting.flatMap((a, i) => [i ? ', ' : '', nameBtn(a)]), ' waiting for approval') : null);
+    waiting.length ? h('span', { class: 'working-line warn' }, icon('lock'), ...waiting.flatMap((a, i) => [i ? ', ' : '', nameBtn(a)]), ' waiting for approval') : null].filter(Boolean));
 }
 setInterval(() => {
   for (const el of document.querySelectorAll('[data-since]')) el.textContent = fmtDur(Date.now() - Number(el.dataset.since));
