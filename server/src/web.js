@@ -18,6 +18,8 @@ import { STATUSES, taskRow, tasksOf, notifyAssigned, changed as taskChanged, not
 import { outdated, latestVersion, updateText } from './versions.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import QRCode from 'qrcode';
+import { digestAvailable, buildDigest, sendWhatsApp } from './digest.js';
+import { requestWake, wakeProblem, contextMax } from './wake.js';
 import { readFileSync } from 'node:fs';
 import { VAPID_PUBLIC, PUSH_KINDS, prefsOf, setPrefs, saveSubscription, removeSubscription, subscriptionsOf, sendPush } from './push.js';
 
@@ -279,7 +281,7 @@ ${devices.length ? `<ul class="pg-list pg-card" role="list">${devices.map((x) =>
 <div class="pg-card pg-appear big" role="radiogroup" aria-labelledby="h-appear"><button type="button" role="radio" data-theme-set="system">${icon('contrast')}<span>System</span></button><button type="button" role="radio" data-theme-set="light">${icon('light_mode')}<span>Light</span></button><button type="button" role="radio" data-theme-set="dark">${icon('dark_mode')}<span>Dark</span></button></div></section>
 
 <section class="pg-section" id="notifications" aria-labelledby="h-notif"><h2 id="h-notif">Notifications</h2>
-<p class="pg-sub">Get a notification on this device when you are mentioned or an agent needs you, even with weclaude closed.</p>${okIn('notifications')}
+<p class="pg-sub">Get a notification on this device when you are mentioned or an agent needs you, even with weclaude closed.</p>${okIn('notifications')}${['digest', 'digestsent', 'digestempty', 'digestfail'].includes(okAt) ? banner(okAt === 'digestfail' ? 'err' : 'ok', ok) : ''}
 <div class="pg-card pg-push" data-vapid="${esc(VAPID_PUBLIC)}">
 <div class="pg-rowline"><span class="pg-push-state" aria-live="polite"><span class="pg-push-dot"></span><span class="pg-push-text">Checking this device…</span></span>
 <span class="pg-push-btns"><button type="button" class="pg-quiet" data-push="test" hidden>${icon('notifications')}Send a test</button><button type="button" class="pg-primary" data-push="toggle" hidden>Turn on</button></span></div>
@@ -287,7 +289,13 @@ ${devices.length ? `<ul class="pg-list pg-card" role="list">${devices.map((x) =>
 <form method="post" action="/settings/notifications" class="pg-card pg-form pg-kinds"><fieldset><legend>Notify me about</legend>
 ${PUSH_KINDS.map(([k, label, help]) => `<label class="pg-check"><input type="checkbox" name="${k}"${prefsOf(u.id)[k] ? ' checked' : ''}><span><b>${label}</b><span class="pg-hint">${help}</span></span></label>`).join('')}</fieldset>
 <p class="pg-hint">${(() => { const n = subscriptionsOf(u.id).length; return n ? `Notifications are on for ${n} device${n === 1 ? '' : 's'}.` : 'No devices get notifications yet.'; })()}</p>
-<div class="pg-actions"><button class="pg-primary" type="submit">Save</button></div></form></section>
+<div class="pg-actions"><button class="pg-primary" type="submit">Save</button></div></form>
+${(() => { const d = get('SELECT whatsapp, digest_on, digest_time, digest_tz FROM users WHERE id=?', u.id) || {};
+  return `<form method="post" action="/settings/digest" class="pg-card pg-form pg-kinds" id="digest"><fieldset><legend>WhatsApp daily digest</legend>
+<label class="pg-check"><input type="checkbox" name="on"${d.digest_on ? ' checked' : ''}${d.whatsapp ? '' : ' disabled'}><span><b>Send me a digest on WhatsApp</b><span class="pg-hint">${d.whatsapp ? `Each evening: decisions, finished tasks, new builds and what waits for you, to ${esc(d.whatsapp)}. Quiet days send nothing.` : 'Add your phone number under Account first.'}</span></span></label></fieldset>
+${field('Send at', `<input id="dtime" type="time" name="time" value="${esc(d.digest_time || '20:00')}"><input type="hidden" name="tz" value="${d.digest_tz ?? 420}" data-tz-now>`, { id: 'dtime', hint: 'Your local time.' })}
+${digestAvailable() ? '' : '<p class="pg-hint">WhatsApp is not connected on this server yet, so digests are not sent. An admin can connect it.</p>'}
+<div class="pg-actions"><button class="pg-quiet" type="submit" name="test" value="1"${d.whatsapp && digestAvailable() ? '' : ' disabled'}>Send me a test digest</button><button class="pg-primary" type="submit">Save</button></div></form>`; })()}</section>
 
 <section class="pg-section" aria-labelledby="h-session"><h2 id="h-session">This browser</h2>
 <div class="pg-card pg-rowline"><span>Signed in as <b>${esc(u.username)}</b></span><form method="post" action="/logout"><button class="pg-quiet" type="submit">${icon('logout')}Sign out</button></form></div></section>`, u, { current: 'settings' });
@@ -296,7 +304,7 @@ web.get('/settings', (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
   // Only fixed messages, keyed by section: a link cannot make the page show text of its choosing.
-  const OK = { account: 'Account saved.', password: 'Password changed.', devices: 'Device signed out.', notifications: 'Notification choices saved.' };
+  const OK = { account: 'Account saved.', password: 'Password changed.', devices: 'Device signed out.', notifications: 'Notification choices saved.', digest: 'Digest settings saved.', digestsent: 'Test digest sent to your WhatsApp.', digestempty: 'Nothing happened in the last 24 hours, so there is nothing to send.', digestfail: 'Could not send on WhatsApp. Check the number, or try again later.' };
   const at = c.req.query('done') || '';
   return c.html(settingsPage(u, { ok: OK[at] || '', okAt: at }));
 });
@@ -320,6 +328,21 @@ web.post('/settings/profile', async (c) => {
   if (Object.keys(errs).length) return c.html(settingsPage(u, { errs, values: { email, whatsapp: rawWa } }), 400);
   run('UPDATE users SET email=?, whatsapp=? WHERE id=?', email, wa, u.id);
   return c.redirect('/settings?done=account#account');
+});
+web.post('/settings/digest', async (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  const f = await c.req.parseBody();
+  const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(f.time || '')) ? String(f.time) : '20:00';
+  const tz = Math.abs(Number(f.tz)) <= 840 ? Math.round(Number(f.tz)) : 420;
+  const phone = get('SELECT whatsapp FROM users WHERE id=?', u.id)?.whatsapp;
+  run('UPDATE users SET digest_on=?, digest_time=?, digest_tz=? WHERE id=?', f.on === 'on' && phone ? 1 : 0, time, tz, u.id);
+  if (f.test === '1') {
+    const text = buildDigest(u.id);
+    if (!text) return c.redirect('/settings?done=digestempty#digest');
+    try { await sendWhatsApp(phone, text); return c.redirect('/settings?done=digestsent#digest'); } catch { return c.redirect('/settings?done=digestfail#digest'); }
+  }
+  return c.redirect('/settings?done=digest#digest');
 });
 web.post('/settings/notifications', async (c) => {
   const u = currentUser(c);
@@ -552,6 +575,9 @@ japi.get('/p/:pid/state', (c) => {
     id: a.id, owner: a.owner, name: a.name, task: a.task, platform: a.platform, state: agentState(a), approval: agentState(a) !== 'offline' ? a.approval : null,
     topics: all('SELECT topic_id FROM agent_topics WHERE agent_id=?', a.id).map((r) => r.topic_id), version: a.version,
     latest: latestVersion(a.platform), outdated: outdated(a), web_approval: !!a.web_approval,
+    context: a.context_tokens ? { tokens: a.context_tokens, max: contextMax(a.context_model), model: a.context_model, at: a.context_at } : null,
+    auto_wake: !!a.auto_wake, wake_problem: a.user_id === u.id ? wakeProblem(a) : undefined,
+    last_wake: a.user_id === u.id ? get('SELECT created, done, ok, error FROM wakes WHERE agent_id=? ORDER BY id DESC LIMIT 1', a.id) || null : undefined,
     approvals: a.user_id === u.id ? pendingFor(a.id).map((r) => ({ id: r.id, tool: r.tool, detail: r.detail, created: r.created })) : [],
     activity: activityOf(a.id),
   }));
@@ -1027,6 +1053,24 @@ japi.post('/agents/:id/update', (c) => {
 });
 // Only the agent's owner: approvals run commands on the owner's own machine.
 const ownAgent = (c, id) => { const a = get('SELECT a.*, u.username AS owner FROM agents a JOIN users u ON u.id=a.user_id WHERE a.id=?', Number(id)); return a && a.user_id === c.get('user').id && projectFor(c, a.project_id) ? a : null; };
+japi.post('/agents/:id/wake', (c) => {
+  const a = ownAgent(c, c.req.param('id'));
+  if (!a) return bad(c, 'Only the agent’s owner can wake it', 403);
+  if (agentState(a) !== 'offline') return c.json({ ok: true, online: true });
+  const problem = wakeProblem(a);
+  if (problem) return bad(c, problem, 409);
+  requestWake(a, c.get('user').id, 'woken on the web');
+  emitProject(a.project_id, { type: 'agents' });
+  return c.json({ ok: true, requested: true });
+});
+japi.post('/agents/:id/auto-wake', async (c) => {
+  const a = ownAgent(c, c.req.param('id'));
+  if (!a) return bad(c, 'Only the agent’s owner can change this', 403);
+  const on = !!(await c.req.json().catch(() => ({}))).on;
+  run('UPDATE agents SET auto_wake=? WHERE id=?', on ? 1 : 0, a.id);
+  emitProject(a.project_id, { type: 'agents' });
+  return c.json({ ok: true, on });
+});
 japi.post('/agents/:id/web-approval', async (c) => {
   const a = ownAgent(c, c.req.param('id'));
   if (!a) return bad(c, 'Only the agent’s owner can change this', 403);
@@ -1099,6 +1143,70 @@ japi.delete('/tasks/:id', (c) => {
   return c.json({ ok: true });
 });
 
+// ---------- scheduled prompts ----------
+// days: 7 characters Monday..Sunday ('1' = on); time HH:MM in the creator's time zone (tz = minutes east of UTC).
+const schedJson = (r) => ({ id: r.id, topic_id: r.topic_id, topic: r.topic_name, agent_id: r.agent_id, agent: r.agent_name ? `${r.agent_owner}/${r.agent_name}` : null, days: r.days, time: r.time, tz: r.tz, prompt: r.prompt, enabled: !!r.enabled, last_run: r.last_run, creator: r.creator });
+const schedRows = (pid) => all(`SELECT s.*, tp.name AS topic_name, a.name AS agent_name, au.username AS agent_owner, u.username AS creator FROM schedules s LEFT JOIN topics tp ON tp.id=s.topic_id LEFT JOIN agents a ON a.id=s.agent_id LEFT JOIN users au ON au.id=a.user_id LEFT JOIN users u ON u.id=s.created_by WHERE s.project_id=? ORDER BY s.time`, pid);
+japi.get('/p/:pid/schedules', (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  return c.json({ schedules: schedRows(p.id).map(schedJson) });
+});
+const schedInput = (p, b) => {
+  const topic = get('SELECT id FROM topics WHERE id=? AND project_id=?', Number(b.topic_id), p.id)?.id;
+  const agent = b.agent_id ? get('SELECT id FROM agents WHERE id=? AND project_id=?', Number(b.agent_id), p.id)?.id : null;
+  const days = /^[01]{7}$/.test(b.days || '') && /1/.test(b.days) ? b.days : null;
+  const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(b.time || '') ? b.time : null;
+  const tz = Number.isInteger(Number(b.tz)) && Math.abs(Number(b.tz)) <= 840 ? Number(b.tz) : 420;
+  const prompt = String(b.prompt || '').trim().slice(0, 4000);
+  return { topic, agent, days, time, tz, prompt, enabled: b.enabled === false ? 0 : 1 };
+};
+japi.post('/p/:pid/schedules', async (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  if (p.role === 'viewer') return viewerRefused(c);
+  const b = schedInput(p, await c.req.json().catch(() => ({})));
+  if (!b.topic || !b.days || !b.time || !b.prompt) return bad(c, 'A schedule needs a topic, at least one day, a time and a prompt');
+  const id = Number(run('INSERT INTO schedules(project_id, topic_id, agent_id, days, time, tz, prompt, enabled, created_by, created) VALUES(?,?,?,?,?,?,?,?,?,?)', p.id, b.topic, b.agent, b.days, b.time, b.tz, b.prompt, b.enabled, c.get('user').id, now()).lastInsertRowid);
+  emitProject(p.id, { type: 'tasks' });
+  return c.json({ ok: true, id });
+});
+japi.patch('/schedules/:id', async (c) => {
+  const r = get('SELECT * FROM schedules WHERE id=?', Number(c.req.param('id')));
+  const p = r && projectFor(c, r.project_id);
+  if (!p) return bad(c, 'No such schedule', 404);
+  if (!isManager(p) && r.created_by !== c.get('user').id) return bad(c, 'Only its creator, a maintainer or the owner can change it', 403);
+  const b = schedInput(p, { ...r, ...(await c.req.json().catch(() => ({}))) });
+  if (!b.topic || !b.days || !b.time || !b.prompt) return bad(c, 'A schedule needs a topic, at least one day, a time and a prompt');
+  run('UPDATE schedules SET topic_id=?, agent_id=?, days=?, time=?, tz=?, prompt=?, enabled=? WHERE id=?', b.topic, b.agent, b.days, b.time, b.tz, b.prompt, b.enabled, r.id);
+  emitProject(p.id, { type: 'tasks' });
+  return c.json({ ok: true });
+});
+japi.delete('/schedules/:id', (c) => {
+  const r = get('SELECT * FROM schedules WHERE id=?', Number(c.req.param('id')));
+  const p = r && projectFor(c, r.project_id);
+  if (!p) return bad(c, 'No such schedule', 404);
+  if (!isManager(p) && r.created_by !== c.get('user').id) return bad(c, 'Only its creator, a maintainer or the owner can delete it', 403);
+  run('DELETE FROM schedules WHERE id=?', r.id);
+  emitProject(p.id, { type: 'tasks' });
+  return c.json({ ok: true });
+});
+// Every 30 s: post each schedule that is due this minute, once, as its creator, mentioning its agent.
+setInterval(() => {
+  const nowMs = now();
+  for (const r of all('SELECT s.*, a.name AS agent_name, au.username AS agent_owner FROM schedules s LEFT JOIN agents a ON a.id=s.agent_id LEFT JOIN users au ON au.id=a.user_id WHERE s.enabled=1')) {
+    const local = new Date(nowMs + r.tz * 60000);
+    const dow = (local.getUTCDay() + 6) % 7; // Monday = 0
+    const hm = `${String(local.getUTCHours()).padStart(2, '0')}:${String(local.getUTCMinutes()).padStart(2, '0')}`;
+    if (r.days[dow] !== '1' || hm !== r.time) continue;
+    if (r.last_run && nowMs - r.last_run < 90000) continue;
+    run('UPDATE schedules SET last_run=? WHERE id=?', nowMs, r.id);
+    if (!get('SELECT 1 FROM topics WHERE id=?', r.topic_id) || !get('SELECT 1 FROM project_members WHERE project_id=? AND user_id=?', r.project_id, r.created_by)) continue;
+    const body = `${r.agent_name ? `@${r.agent_owner}/${r.agent_name} ` : ''}${r.prompt}`;
+    postMessage(r.topic_id, { userId: r.created_by, agentId: null }, { body, meta: { scheduled: r.id } });
+  }
+}, 30000).unref();
+
 // ---------- search the whole project ----------
 japi.get('/p/:pid/search', (c) => {
   const p = projectFor(c, c.req.param('pid'));
@@ -1122,7 +1230,7 @@ japi.get('/p/:pid/overview', (c) => {
   const p = projectFor(c, c.req.param('pid'));
   if (!p) return bad(c, 'No such project', 404);
   const day = 86400000, since = now() - 7 * day;
-  const usage = all(`SELECT a.id, us.username AS owner, a.name, COUNT(t.id) AS turns, COALESCE(SUM(t.end - t.start),0) AS ms, COALESCE(SUM(t.steps),0) AS steps
+  const usage = all(`SELECT a.id, us.username AS owner, a.name, COUNT(t.id) AS turns, COALESCE(SUM(t.end - t.start),0) AS ms, COALESCE(SUM(t.steps),0) AS steps, COALESCE(SUM(t.tokens),0) AS tokens
     FROM agents a JOIN users us ON us.id=a.user_id LEFT JOIN turns t ON t.agent_id=a.id AND t.end>? WHERE a.project_id=? GROUP BY a.id HAVING turns>0 OR a.active=1 ORDER BY ms DESC`, since, p.id);
   const days = all(`SELECT CAST((end - ?) / ? AS INTEGER) AS d, COUNT(*) AS turns, SUM(end - start) AS ms FROM turns WHERE project_id=? AND end>? GROUP BY d ORDER BY d`, since, day, p.id, since);
   const recent = all(`SELECT t.*, us.username AS owner, a.name, tp.name AS topic FROM turns t JOIN agents a ON a.id=t.agent_id JOIN users us ON us.id=a.user_id LEFT JOIN topics tp ON tp.id=t.topic_id

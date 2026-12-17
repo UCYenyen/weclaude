@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY, project_id INTEGER REF
 CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, project_id INTEGER, topic_id INTEGER, seqs TEXT, ranked TEXT, idx INTEGER DEFAULT 0, assigned_at INTEGER, objected INTEGER DEFAULT 0, done INTEGER DEFAULT 0, created INTEGER);
 CREATE TABLE IF NOT EXISTS skills(id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE, name TEXT, description TEXT, body TEXT, updated INTEGER, UNIQUE(project_id, name));
 CREATE TABLE IF NOT EXISTS skill_files(skill_id INTEGER REFERENCES skills(id) ON DELETE CASCADE, path TEXT, content TEXT, PRIMARY KEY(skill_id, path));
+CREATE TABLE IF NOT EXISTS wakes(id INTEGER PRIMARY KEY, agent_id INTEGER REFERENCES agents(id) ON DELETE CASCADE, device_id INTEGER, by_user INTEGER, reason TEXT, created INTEGER, picked INTEGER, done INTEGER, ok INTEGER, error TEXT);
+CREATE TABLE IF NOT EXISTS schedules(id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE, topic_id INTEGER, agent_id INTEGER, days TEXT DEFAULT '1111100', time TEXT DEFAULT '09:00', tz INTEGER DEFAULT 420, prompt TEXT, enabled INTEGER DEFAULT 1, last_run INTEGER, created_by INTEGER, created INTEGER);
 CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE, topic_id INTEGER, title TEXT, body TEXT DEFAULT '', status TEXT DEFAULT 'todo', agent_id INTEGER, created_by INTEGER, created INTEGER, updated INTEGER, link TEXT DEFAULT '', note TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS transcripts(file_id INTEGER PRIMARY KEY, topic_id INTEGER, seq INTEGER, status TEXT DEFAULT 'pending', text TEXT, seconds REAL, error TEXT, created INTEGER, done INTEGER, applied INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY, agent_id INTEGER REFERENCES agents(id) ON DELETE CASCADE, project_id INTEGER, topic_id INTEGER, start INTEGER, end INTEGER, steps INTEGER);
@@ -42,7 +44,7 @@ CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY, user_id INTEGER
 `);
 
 // Columns added after the first release: added in place on existing databases.
-for (const [table, col, type] of [['users', 'email', "TEXT DEFAULT ''"], ['users', 'whatsapp', "TEXT DEFAULT ''"], ['users', 'push_prefs', "TEXT DEFAULT '{}'"], ['notifications', 'link', 'TEXT'], ['messages', 'edited', 'INTEGER'], ['messages', 'deleted', 'INTEGER'], ['messages', 'pinned', 'INTEGER'], ['messages', 'pinned_by', 'INTEGER'], ['agents', 'web_approval', 'INTEGER DEFAULT 0']]) {
+for (const [table, col, type] of [['users', 'email', "TEXT DEFAULT ''"], ['users', 'whatsapp', "TEXT DEFAULT ''"], ['users', 'push_prefs', "TEXT DEFAULT '{}'"], ['notifications', 'link', 'TEXT'], ['messages', 'edited', 'INTEGER'], ['messages', 'deleted', 'INTEGER'], ['messages', 'pinned', 'INTEGER'], ['messages', 'pinned_by', 'INTEGER'], ['agents', 'web_approval', 'INTEGER DEFAULT 0'], ['users', 'digest_on', 'INTEGER DEFAULT 0'], ['users', 'digest_time', "TEXT DEFAULT '20:00'"], ['users', 'digest_tz', 'INTEGER DEFAULT 420'], ['users', 'digest_last', 'TEXT'], ['agents', 'cwd', 'TEXT'], ['agents', 'device_id', 'INTEGER'], ['agents', 'auto_wake', 'INTEGER DEFAULT 0'], ['agents', 'context_tokens', 'INTEGER'], ['agents', 'context_model', 'TEXT'], ['agents', 'context_at', 'INTEGER'], ['devices', 'runner_seen', 'INTEGER'], ['turns', 'tokens', 'INTEGER']]) {
   if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
 }
 

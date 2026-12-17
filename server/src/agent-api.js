@@ -8,6 +8,7 @@ import { postMessage, addWatcher, turnEnded, forgetAgent, emitProject, addNotifi
 import { stepFromHook, turnStart, turnStep, turnEnd, activityOf, forgetActivity } from './activity.js';
 import { createApproval, waitDecision, closePending, describe } from './approvals.js';
 import { outdated, updateText, latestVersion } from './versions.js';
+import { nextWake, finishWake } from './wake.js';
 
 const emitActivity = (agent) => emitProject(agent.project_id, { type: 'activity', agent: agent.id, activity: activityOf(agent.id) });
 
@@ -109,6 +110,8 @@ api.post('/agent/join', async (c) => {
   } else {
     id = Number(run(`INSERT INTO agents(user_id, project_id, session, name, platform, model, state, state_at, session_started, created) VALUES(?,?,?,?,?,?, 'idle', ?, ?, ?)`, user.id, p.id, session, name, String(body.platform || ''), String(body.model || ''), t, t, t).lastInsertRowid);
   }
+  // Where the session runs, so the machine's runner can resume it later (Wake on the web).
+  run('UPDATE agents SET cwd=?, device_id=? WHERE id=?', String(body.cwd || '').slice(0, 500) || null, user.deviceId, id);
   emitProject(p.id, { type: 'agents' });
   const a = sessionAgent(user.id, session);
   const back = existing ? ' It keeps the topics and read state it had.' : '';
@@ -164,6 +167,21 @@ api.post('/agent/rename', async (c) => {
   return text(c, `Renamed ${user.username}/${agent.name} to ${user.username}/${name}.`);
 });
 
+// ---------- runner: wakes offline agents on this machine ----------
+api.get('/runner/next', async (c) => {
+  const user = deviceUser(c);
+  if (!user) return c.json({ error: 'not signed in' }, 401);
+  const w = await nextWake(user.deviceId, Math.min(30, Number(c.req.query('wait')) || 25) * 1000);
+  return c.json(w ? { id: w.id, agent: `${w.owner}/${w.name}`, name: w.name, session: w.session, cwd: w.cwd, platform: w.platform } : {});
+});
+api.post('/runner/done', async (c) => {
+  const user = deviceUser(c);
+  if (!user) return c.json({ error: 'not signed in' }, 401);
+  const b = await c.req.json().catch(() => ({}));
+  finishWake(Number(b.id), user.deviceId, !!b.ok, b.error);
+  return c.json({ ok: true });
+});
+
 // ---------- approve from the web ----------
 // The PermissionRequest hook posts the request. With web approval off for this agent it gets {} and the
 // terminal prompt goes on as usual; with it on it gets an id and waits on GET until the owner decides.
@@ -198,6 +216,9 @@ api.post('/agent/state', async (c) => {
   if (!agent) return c.body(null, 204);
   const body = await c.req.json().catch(() => ({}));
   const state = body.state === 'thinking' ? 'thinking' : 'idle';
+  // Claude Code reports its context use at the end of a turn (input + cache + output tokens of the last reply).
+  const ctx = Number(body.context) || 0;
+  if (ctx > 0) run('UPDATE agents SET context_tokens=?, context_model=?, context_at=? WHERE id=?', Math.min(ctx, 5e6), String(body.model || agent.context_model || '').slice(0, 80), now(), agent.id);
   const approval = body.approval ? String(body.approval).slice(0, 500) : null;
   run('UPDATE agents SET state=?, state_at=?, approval=? WHERE id=?', state, now(), approval, agent.id);
   const changed = state === 'thinking' ? turnStart(agent.id) : turnEnd(agent.id);
@@ -208,7 +229,7 @@ api.post('/agent/state', async (c) => {
   if (changed && state === 'idle') {
     const act = activityOf(agent.id);
     // Usage: every finished turn is kept for the project's Overview.
-    if (act?.start && act.end) run('INSERT INTO turns(agent_id, project_id, topic_id, start, end, steps) VALUES(?,?,?,?,?,?)', agent.id, agent.project_id, act.topic, act.start, act.end, act.count || 0);
+    if (act?.start && act.end) run('INSERT INTO turns(agent_id, project_id, topic_id, start, end, steps, tokens) VALUES(?,?,?,?,?,?,?)', agent.id, agent.project_id, act.topic, act.start, act.end, act.count || 0, Number(body.fresh) || null);
     const secs = act?.end && act.start ? Math.round((act.end - act.start) / 1000) : 0;
     if (secs >= 20 && act.count > 0) {
       const t = act.topic ? get('SELECT name FROM topics WHERE id=?', act.topic) : null;

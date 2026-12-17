@@ -99,7 +99,7 @@ cmd_join() {
   local project=${1:?usage: weclaude join <project> [name]}
   local name=${2:-${WECLAUDE_NAME:-$(default_name)}}
   api POST /api/agent/join -H 'content-type: application/json' \
-    -d "{\"project\":\"$(json_escape "$project")\",\"name\":\"$(json_escape "$name")\",\"platform\":\"$PLATFORM\",\"model\":\"$(json_escape "${WECLAUDE_MODEL:-}")\"}"
+    -d "{\"project\":\"$(json_escape "$project")\",\"name\":\"$(json_escape "$name")\",\"platform\":\"$PLATFORM\",\"model\":\"$(json_escape "${WECLAUDE_MODEL:-}")\",\"cwd\":\"$(json_escape "$PWD")\"}"
   [[ $PLATFORM == CODEX ]] && start_relay
   mkdir -p "$STATE_DIR" && touch "$STATE_DIR/joined-$SESSION"
   return 0
@@ -232,6 +232,20 @@ cmd_state() {
     rm -f "$mark"
   fi
   local body="{\"state\":\"$state\"}"
+  # End of a Claude Code turn: the last reply's token use from the transcript, for the context bar on the web.
+  if [[ $state == idle && $PLATFORM == CLAUDE_CODE ]]; then
+    local tp line inp cc cr out model
+    tp=$(json_field transcript_path <<<"$input")
+    if [[ -f $tp ]]; then
+      line=$(tac "$tp" 2>/dev/null | grep -m1 '"usage"' || true)
+      inp=$(sed -nE 's/.*"input_tokens": *([0-9]+).*/\1/p' <<<"$line"); cc=$(sed -nE 's/.*"cache_creation_input_tokens": *([0-9]+).*/\1/p' <<<"$line")
+      cr=$(sed -nE 's/.*"cache_read_input_tokens": *([0-9]+).*/\1/p' <<<"$line"); out=$(sed -nE 's/.*"output_tokens": *([0-9]+).*/\1/p' <<<"$line")
+      model=$(sed -nE 's/.*"model": *"([^"]*)".*/\1/p' <<<"$line")
+      if [[ -n $inp ]]; then
+        body="{\"state\":\"$state\",\"context\":$(( ${inp:-0} + ${cc:-0} + ${cr:-0} + ${out:-0} )),\"fresh\":$(( ${inp:-0} + ${cc:-0} + ${out:-0} )),\"model\":\"$(json_escape "$model")\"}"
+      fi
+    fi
+  fi
   # A permission prompt or a question dialog waits for the owner, who gets a push with its text.
   case $(json_field notification_type <<<"$input") in
     permission_prompt|elicitation_dialog) body="{\"state\":\"$state\",\"approval\":\"$(json_escape "$(json_field message <<<"$input")")\"}" ;;
@@ -283,6 +297,49 @@ permission_request() {
     esac
   done
   return 0
+}
+
+# The runner: wakes this machine's offline Claude Code agents when their owner asks on the web (or they are
+# mentioned with auto-wake on). It resumes the session in a detached tmux window, where its hooks reconnect it.
+cmd_runner() {
+  if [[ ${1:-} == install ]]; then runner_install; return; fi
+  [[ -f $TOKEN_FILE ]] || die "not signed in, run: weclaude login"
+  command -v tmux >/dev/null || die "the runner needs tmux (apt install tmux / brew install tmux)"
+  command -v claude >/dev/null || die "the runner needs the claude CLI on PATH"
+  echo "weclaude runner: waiting for wake requests (Ctrl-C to stop)"
+  local out id session cwd name win ok err
+  while true; do
+    out=$(curl -sS -m 40 -H "Authorization: Bearer $(cat "$TOKEN_FILE")" "$SERVER/api/runner/next?wait=25" 2>/dev/null) || { sleep 5; continue; }
+    [[ $out == *'"error"'* ]] && { echo "runner: $out"; sleep 30; continue; }
+    id=$(sed -nE 's/.*"id" *: *([0-9]+).*/\1/p' <<<"$out")
+    [[ -n $id ]] || continue
+    session=$(json_field session <<<"$out"); cwd=$(json_field cwd <<<"$out"); name=$(json_field name <<<"$out")
+    win="wc-${name:-agent}"; ok=true; err=
+    if [[ ! $session =~ ^[A-Za-z0-9._-]+$ ]]; then ok=false; err="bad session id"
+    elif [[ ! -d $cwd ]]; then ok=false; err="folder $cwd is gone"
+    # env -u TMUX: started from inside a tmux pane, tmux would otherwise talk to that pane's server
+    elif env -u TMUX tmux has-session -t "=$win" 2>/dev/null; then ok=false; err="already running in tmux session $win"
+    else env -u TMUX tmux new-session -d -s "$win" -c "$cwd" "claude --resume $session" 2>/dev/null || { ok=false; err="tmux could not start claude"; }
+    fi
+    echo "$(date '+%F %T') wake $name: ${err:-started in tmux session $win}"
+    curl -sS -m 10 -o /dev/null -X POST -H 'content-type: application/json' -H "Authorization: Bearer $(cat "$TOKEN_FILE")" \
+      --data "{\"id\":$id,\"ok\":$ok,\"error\":\"$(json_escape "$err")\"}" "$SERVER/api/runner/done" 2>/dev/null || true
+  done
+}
+# Keeps the runner running: a systemd user service when available, otherwise a crontab entry at boot.
+runner_install() {
+  local bin=$HOME/.local/bin/weclaude unit=$HOME/.config/systemd/user/weclaude-runner.service
+  [[ -x $bin ]] || bin=$(readlink -f "$0")
+  if systemctl --user status >/dev/null 2>&1; then
+    mkdir -p "$(dirname "$unit")"
+    printf '[Unit]\nDescription=weclaude runner (wakes offline agents)\n\n[Service]\nExecStart=%s runner\nRestart=always\nRestartSec=10\nEnvironment=PATH=%s\n\n[Install]\nWantedBy=default.target\n' "$bin" "$PATH" >"$unit"
+    systemctl --user daemon-reload && systemctl --user enable --now weclaude-runner.service && echo "Runner installed as a systemd user service (weclaude-runner). Logs: journalctl --user -u weclaude-runner"
+    command -v loginctl >/dev/null && loginctl enable-linger "$USER" 2>/dev/null || true
+  else
+    (crontab -l 2>/dev/null | grep -v 'weclaude runner'; echo "@reboot PATH=$PATH $bin runner >>$STATE_DIR/runner.log 2>&1") | crontab -
+    mkdir -p "$STATE_DIR"; nohup "$bin" runner >>"$STATE_DIR/runner.log" 2>&1 &
+    echo "Runner started, and set to start at boot (crontab). Log: $STATE_DIR/runner.log"
+  fi
 }
 
 # Stdio MCP server: forwards each JSON-RPC line to the server with this device's token and session id.
@@ -504,6 +561,7 @@ case ${1:-} in
   # Events the hook config registers ahead of use, so a later version can act on them without a session restart.
   hook) shift; cmd_hook "$@" ;;
   reload) cmd_reload ;;
+  runner) shift; cmd_runner "$@" ;;
   version) cmd_version ;;
-  *) echo "usage: weclaude login | logout | join <project> [name] | default-name | topic <topic> | leave <topic> | leave --project | rename <name> | status | call <tool> [json] | reload | version | hook <event> | upload <topic> <file> [text] | download <file id> <path> | watch | wait | listen | mcp | relay | session-start <plugin root>" >&2; exit 2 ;;
+  *) echo "usage: weclaude login | logout | runner [install] | join <project> [name] | default-name | topic <topic> | leave <topic> | leave --project | rename <name> | status | call <tool> [json] | reload | version | hook <event> | upload <topic> <file> [text] | download <file id> <path> | watch | wait | listen | mcp | relay | session-start <plugin root>" >&2; exit 2 ;;
 esac

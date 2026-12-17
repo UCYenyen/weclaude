@@ -130,3 +130,6 @@ function applyTheme(t) {
 }
 for (const b of document.querySelectorAll('[data-theme-set]')) b.addEventListener('click', () => applyTheme(b.dataset.themeSet));
 applyTheme(localStorage.getItem('weclaude.theme') || 'system');
+
+// The digest form records this device's time zone, so "Send at" means local time.
+for (const i of document.querySelectorAll('[data-tz-now]')) i.value = String(-new Date().getTimezoneOffset());

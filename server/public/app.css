@@ -801,3 +801,21 @@ button.pc-link:hover{background:var(--surface)!important}
 button.chip{background:var(--panel);font:inherit;font-size:12px}button.chip:hover{border-color:var(--accent)!important;background:var(--panel)!important}
 .task-note{font-style:italic}
 .form select{width:100%}
+/* recurring prompts */
+.sched-list{list-style:none;margin:0 0 .6em;padding:0;display:flex;flex-direction:column}
+.sched{display:flex;gap:.7em;align-items:flex-start;padding:.6em 0}.sched+.sched{border-top:1px solid var(--line)}.sched.off{opacity:.6}
+.sched .pg-row-ic{width:34px;height:34px}.sched .pg-row-ic .ic{width:18px;height:18px}
+.sched-main{flex:1;min-width:0}.sched-prompt{font-size:.9em;margin-top:.2em;white-space:pre-wrap;color:var(--text)}
+.day-row{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:.8em}
+.day-btn{min-width:46px;min-height:36px;border-radius:9px;background:var(--bg);color:var(--muted);border:1px solid var(--line);font:inherit;font-size:13px}
+.day-btn[aria-pressed=true]{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+@media (pointer:coarse){.day-btn{min-height:44px}}
+.day-btn:hover{background:var(--surface)!important}.day-btn[aria-pressed=true]:hover{background:var(--accent-hover)!important}
+/* context bar, wake */
+.ctx{display:flex;align-items:center;gap:6px;margin-top:4px}
+.ctx-track{flex:1;height:6px;border-radius:3px;background:var(--surface);overflow:hidden;min-width:60px}
+.ctx-track i{display:block;height:100%;background:var(--ok-fill);border-radius:3px}
+.ctx.warm .ctx-track i{background:var(--warn-fill)}.ctx.hot .ctx-track i{background:var(--danger)}
+.ctx-label{color:var(--muted);font-weight:600}.ctx-num{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.ctx.compact{margin:3px 0 2px}.ctx.compact .ctx-track{height:4px}
+.pc-wake{display:flex;flex-direction:column;align-items:flex-start;gap:4px;border-top:1px solid var(--line);padding-top:8px;margin-top:4px}

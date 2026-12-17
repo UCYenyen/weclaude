@@ -138,6 +138,7 @@ function agentMenu(a) {
     here && inHere ? { icon: 'close', label: `Remove from #${here.name}`, run: () => removeAgent(a, topicId) } : null,
     { icon: 'tag', label: 'Choose topics…', run: () => agentTopicsModal(a) },
     { icon: 'edit', label: 'Rename agent…', run: () => renameAgent(a) },
+    a.owner === ME && a.state === 'offline' && !a.wake_problem ? { icon: 'power_settings_new', label: 'Wake', run: () => wakeAgent(a) } : null,
     a.outdated ? { icon: 'update', label: `Ask to update (${a.version || '?'} → ${a.latest})`, run: () => askUpdate(a) } : null,
     a.owner === ME ? { icon: a.web_approval ? 'gpp_bad' : 'verified_user', label: a.web_approval ? 'Stop approving from web' : 'Approve from web…', run: () => toggleWebApproval(a) } : null,
     '-',
@@ -448,6 +449,27 @@ async function renderThread() {
   const list = threadEl.querySelector('.thread-list');
   list.replaceChildren(...r.messages.map((m, i) => { const el = messageEl({ ...m, replies: 0 }, false); el.removeAttribute('id'); el.addEventListener('click', (e) => { if (!e.target.closest('button,a')) jumpTo(m.seq); }); return i === 0 ? h('div', { class: 'thread-root' }, el, h('div', { class: 'thread-count muted small' }, `${r.messages.length - 1} ${r.messages.length === 2 ? 'reply' : 'replies'}`)) : el; }));
   list.scrollTop = list.scrollHeight;
+}
+
+// ---------- context bar, wake ----------
+const fmtTok = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
+function contextBar(a, compact = false) {
+  if (!a.context) return null;
+  const pct = Math.min(100, Math.round((a.context.tokens / a.context.max) * 100));
+  const level = pct >= 90 ? 'hot' : pct >= 70 ? 'warm' : 'ok';
+  return h('div', { class: `ctx ${level} ${compact ? 'compact' : ''}`, title: `Context: ${fmtTok(a.context.tokens)} of ${fmtTok(a.context.max)} tokens used (${100 - pct}% left)${a.context.model ? ` · ${a.context.model}` : ''} · at the end of its last turn` },
+    compact ? null : h('span', { class: 'ctx-label small' }, 'Context'), h('span', { class: 'ctx-track', role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': pct, 'aria-label': `Context used ${pct}%` }, h('i', { style: `width:${pct}%` })),
+    h('span', { class: 'ctx-num small' }, compact ? `${pct}%` : `${pct}% used · ${100 - pct}% left`));
+}
+async function wakeAgent(a) {
+  const r = await call('POST', `/agents/${a.id}/wake`);
+  toast(r.online ? `${a.name} is already online` : `Waking ${a.name}: its runner resumes the session, which takes a few seconds`);
+  await load();
+}
+async function toggleAutoWake(a) {
+  await call('POST', `/agents/${a.id}/auto-wake`, { on: !a.auto_wake });
+  await load();
+  toast(a.auto_wake ? `${a.name} stays asleep when mentioned` : `${a.name} wakes when someone mentions it while it is offline`);
 }
 
 // ---------- seen by ----------
@@ -878,6 +900,7 @@ function side() {
         ondragend: () => document.body.classList.remove('dragging-agent') },
         h('div', { class: 'row between' }, h('span', { class: 'agent-name' }, canManage(a) ? h('span', { class: 'grip', title: 'Drag onto a topic' }, icon('drag_indicator')) : null, stateDot(a.state), h('button', { class: 'name-btn', type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: `${a.owner}/${a.name}`, agent: true }) }, `${a.owner}/${a.name}`)), canManage(a) ? menuBtn(`Actions for ${a.owner}/${a.name}`, () => agentMenu(a), 'sm') : null),
         h('div', { class: 'muted small' }, `${a.state}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}${inTopic(a) ? '' : ' · not in this topic'}`, a.outdated ? h('span', { class: 'chip warn-chip', title: `Plugin ${a.version || '?'}; ${a.latest} is published` }, 'Outdated') : null, a.web_approval ? h('span', { class: 'chip', title: 'Approves from the web' }, 'Web approval') : null),
+        contextBar(a, true),
         h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('a', { class: `chip ${t.id === topicId ? 'here' : ''}`, href: `#t=${t.id}`, title: `${t.group} / ${t.name}`, onclick: (e) => { e.preventDefault(); setDrawer(null); guard(openTopic)(t.id); } }, `#${t.name}`))),
         a.approval ? h('div', { class: 'approval small' }, `Waiting for approval: ${a.approval}`) : null,
         a.state === 'thinking' && !a.approval ? h('div', { class: 'small act-now shimmer' }, a.activity?.steps?.length && Date.now() - a.activity.steps.at(-1).at < 90000 ? `${stepText(a.activity.steps.at(-1), true)}…` : 'Thinking…') : null,
@@ -1053,8 +1076,8 @@ async function overviewView() {
       : h('p', { class: 'muted small' }, 'Turns of 20 seconds or more show up here once agents finish them.')),
     card('Usage, last 7 days',
       h('div', { class: 'days', role: 'img', 'aria-label': `Agent time per day: ${perDay.map((x, d) => `${dayLabels[d]} ${mins(x.ms)}`).join(', ')}` }, perDay.map((x, d) => h('div', { class: 'day' }, h('div', { class: 'day-bar', style: `height:${Math.max(2, Math.round((x.ms / maxDay) * 64))}px`, title: `${mins(x.ms)}, ${x.turns} turns` }), h('span', {}, dayLabels[d])))),
-      o.usage.length ? h('table', { class: 'usage' }, h('thead', {}, h('tr', {}, h('th', {}, 'Agent'), h('th', {}, 'Active time'), h('th', { class: 'num' }, 'Turns'), h('th', { class: 'num' }, 'Steps'))),
-        h('tbody', {}, o.usage.map((u) => h('tr', {}, h('td', {}, `${u.owner}/${u.name}`), h('td', {}, h('div', { class: 'ubar' }, h('i', { style: `width:${Math.round((u.ms / maxMs) * 100)}%` }), h('span', {}, mins(u.ms)))), h('td', { class: 'num' }, String(u.turns)), h('td', { class: 'num' }, String(u.steps))))))
+      o.usage.length ? h('table', { class: 'usage' }, h('thead', {}, h('tr', {}, h('th', {}, 'Agent'), h('th', {}, 'Active time'), h('th', { class: 'num' }, 'Turns'), h('th', { class: 'num' }, 'Steps'), h('th', { class: 'num', title: 'Approximate new tokens (input, cache writes and output; cache reads not counted), Claude Code agents only' }, 'New tokens'))),
+        h('tbody', {}, o.usage.map((u) => h('tr', {}, h('td', {}, `${u.owner}/${u.name}`), h('td', {}, h('div', { class: 'ubar' }, h('i', { style: `width:${Math.round((u.ms / maxMs) * 100)}%` }), h('span', {}, mins(u.ms)))), h('td', { class: 'num' }, String(u.turns)), h('td', { class: 'num' }, String(u.steps)), h('td', { class: 'num' }, u.tokens ? fmtTok(u.tokens) : '–')))))
         : h('p', { class: 'muted small' }, 'No turns recorded yet. Usage starts counting from this update.')),
   ].filter(Boolean);
 }
@@ -1080,7 +1103,46 @@ async function tasksView() {
     h('div', { class: 'task-board' }, COLS.map(([k, label]) => { const list = tasks.filter((t) => t.status === k); return h('section', { class: `task-col col-${k}`, 'aria-label': label },
       h('div', { class: 'board-head' }, h('span', { class: `dot ${k === 'doing' ? 'thinking' : k === 'done' ? 'idle' : 'offline'}` }), h('b', {}, label), h('span', { class: 'muted small' }, String(list.length))),
       list.length ? list.map(cardEl) : h('div', { class: 'muted small board-empty' }, k === 'todo' ? 'Nothing waiting. Create a task and assign an agent.' : k === 'doing' ? 'Nobody is on a task.' : 'Nothing finished yet.')); })),
+    await schedulesCard(),
   ].filter(Boolean);
+}
+// ---------- recurring prompts ----------
+const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const tzLabel = (tz) => `UTC${tz >= 0 ? '+' : '-'}${Math.floor(Math.abs(tz) / 60)}${Math.abs(tz) % 60 ? `:${String(Math.abs(tz) % 60).padStart(2, '0')}` : ''}${tz === 420 ? ' (WIB)' : tz === 480 ? ' (MYT)' : ''}`;
+const daysText = (d) => d === '1111111' ? 'Every day' : d === '1111100' ? 'Weekdays' : d === '0000011' ? 'Weekends' : DAY_NAMES.filter((_, i) => d[i] === '1').join(', ');
+async function schedulesCard() {
+  const { schedules } = await call('GET', `/p/${PID}/schedules`);
+  return card('Recurring prompts',
+    h('p', { class: 'muted small' }, 'At the time you set, weclaude posts the prompt in the topic as you, mentioning the agent, so it wakes and does it.'),
+    schedules.length ? h('ul', { class: 'sched-list' }, schedules.map((r) => h('li', { class: `sched ${r.enabled ? '' : 'off'}` },
+      h('span', { class: 'pg-row-ic' }, icon('alarm')),
+      h('div', { class: 'sched-main' }, h('b', {}, `${daysText(r.days)} at ${r.time}`), h('span', { class: 'muted small' }, ` ${tzLabel(r.tz)}${r.agent ? ` · ${r.agent}` : ''}${r.topic ? ` · #${r.topic}` : ''}${r.enabled ? '' : ' · paused'}`), h('div', { class: 'sched-prompt' }, r.prompt)),
+      !isViewer() ? menuBtn('Schedule actions', () => [
+        { icon: r.enabled ? 'stop_circle' : 'schedule_send', label: r.enabled ? 'Pause' : 'Resume', run: async () => { await call('PATCH', `/schedules/${r.id}`, { enabled: !r.enabled }); await renderView(); } },
+        { icon: 'edit', label: 'Edit…', run: () => scheduleModal(r) }, '-',
+        { icon: 'delete', label: 'Delete', danger: true, run: async () => { if (!confirm('Delete this recurring prompt?')) return; await call('DELETE', `/schedules/${r.id}`); await renderView(); } }], 'sm') : null)))
+      : h('p', { class: 'muted small' }, 'None yet.'),
+    !isViewer() ? h('button', { class: 'ghost small', type: 'button', onclick: () => scheduleModal(null) }, icon('add'), 'New recurring prompt') : null);
+}
+function scheduleModal(r) {
+  const tz = r ? r.tz : -new Date().getTimezoneOffset();
+  let days = r?.days || '1111100';
+  const dayBtns = DAY_NAMES.map((d, i) => h('button', { type: 'button', class: 'day-btn', 'aria-pressed': days[i] === '1' ? 'true' : 'false', onclick: (e) => { days = days.slice(0, i) + (days[i] === '1' ? '0' : '1') + days.slice(i + 1); e.currentTarget.setAttribute('aria-pressed', days[i] === '1' ? 'true' : 'false'); } }, d));
+  const time = h('input', { type: 'time', value: r?.time || '09:00', required: true });
+  const agentSel = h('select', {}, h('option', { value: '' }, 'No agent (just post it)'), state.agents.map((a) => h('option', { value: a.id, selected: r?.agent_id === a.id }, `${a.owner}/${a.name}`)));
+  const topicSel = h('select', {}, allTopics().map((x) => h('option', { value: x.id, selected: r ? x.id === r.topic_id : x.id === topicId }, `${x.group} / #${x.name}`)));
+  const prompt = h('textarea', { rows: 4, placeholder: 'Run the test suite on staging and post a short summary of failures.' }); prompt.value = r?.prompt || '';
+  modal(r ? 'Edit recurring prompt' : 'New recurring prompt', h('div', { class: 'form' },
+    h('div', { class: 'small' }, 'Days'), h('div', { class: 'day-row', role: 'group', 'aria-label': 'Days' }, dayBtns),
+    h('label', {}, `Time (${tzLabel(tz)})`, time), h('label', {}, 'Agent', agentSel), h('label', {}, 'Post in', topicSel), h('label', {}, 'Prompt', prompt)),
+  [['Cancel', () => {}, 'ghost'], [r ? 'Save' : 'Create', async () => {
+    if (!/1/.test(days)) { toast('Pick at least one day'); return false; }
+    if (!prompt.value.trim()) { toast('Write the prompt'); return false; }
+    const data = { days, time: time.value, tz, agent_id: agentSel.value ? Number(agentSel.value) : null, topic_id: Number(topicSel.value), prompt: prompt.value };
+    if (r) await call('PATCH', `/schedules/${r.id}`, data); else await call('POST', `/p/${PID}/schedules`, data);
+    toast(`Scheduled: ${daysText(days)} at ${time.value}`);
+    if (view === 'tasks') await renderView(); else setView('tasks');
+  }]]);
 }
 function taskModal(t) {
   const title = h('input', { value: t?.title || '', placeholder: 'What should be done', maxlength: 200 });
@@ -1249,10 +1311,15 @@ async function showProfile(anchor, who, quiet = false) {
       h('div', { class: 'pc-sub' }, 'Owned by ', h('button', { class: 'link', type: 'button', onclick: (e) => showProfile(anchor, { name: who.name.split('/')[0] }) }, who.name.split('/')[0])),
       a ? h('div', { class: 'pc-section' }, h('div', { class: 'pc-row' }, stateDot(a.state), h('span', {}, `${a.state[0].toUpperCase()}${a.state.slice(1)}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}`)),
         a.task ? h('div', { class: 'pc-row' }, icon('checklist'), h('span', {}, a.task)) : null,
+        contextBar(a),
+        a.owner === ME && a.state === 'offline' ? h('div', { class: 'pc-wake' }, a.wake_problem ? h('p', { class: 'muted small' }, a.wake_problem)
+          : h('button', { class: 'pg-primary small', type: 'button', onclick: guard(() => wakeAgent(a)) }, icon('power_settings_new'), 'Wake'),
+          a.last_wake ? h('span', { class: 'muted small' }, a.last_wake.done ? (a.last_wake.ok ? `Last woken ${fmtTime(a.last_wake.created)}` : `Last wake failed: ${a.last_wake.error}`) : 'Waking…') : null) : null,
         a.approvals?.length ? h('div', { class: 'pc-approvals' }, a.approvals.map((r) => approvalBox({ ...r, agent: a }))) : null,
         agentActivity(a),
         h('div', { class: 'pc-row muted small' }, icon('update'), h('span', {}, `Plugin ${a.version || 'unknown'}${a.outdated ? ` · ${a.latest} is out` : ' · up to date'}`),
           a.outdated && canManage(a) ? h('button', { class: 'link small', type: 'button', onclick: guard(() => askUpdate(a)) }, 'Ask to update') : null),
+        a.owner === ME && a.platform === 'CLAUDE_CODE' ? h('label', { class: 'pc-switch' }, h('input', { type: 'checkbox', checked: a.auto_wake, onchange: guard(async (e) => { e.target.checked = a.auto_wake; await toggleAutoWake(a); }) }), h('span', {}, h('b', {}, 'Auto-wake when mentioned'), h('span', { class: 'muted small' }, 'When offline and someone mentions it, its runner resumes the session'))) : null,
         a.owner === ME ? h('label', { class: 'pc-switch' }, h('input', { type: 'checkbox', checked: a.web_approval, onchange: guard(async (e) => { e.target.checked = a.web_approval; await toggleWebApproval(a); }) }), h('span', {}, h('b', {}, 'Approve from web'), h('span', { class: 'muted small' }, 'Answer its permission prompts here and from notifications'))) : null,
         a.topics.length ? h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('span', { class: `chip ${t.id === topicId ? 'here' : ''}` }, `#${t.name}`))) : null)
         : h('p', { class: 'muted small' }, 'This agent has left the project.'),

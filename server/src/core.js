@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events';
 import { all, get, run, now, tx, topicRow, topicPath, username, readHook } from './db.js';
 import { turnStart, turnEnd, activityOf } from './activity.js';
 import { sendPush, plain } from './push.js';
+import { requestWake, wakeProblem } from './wake.js';
 
 export const bus = new EventEmitter(); // web live updates: emit('project:<id>', event)
 bus.setMaxListeners(0);
@@ -134,7 +135,11 @@ function queueWakes(topicId, recipients) {
   if (!p) pending.set(topicId, (p = new Map()));
   for (const [agentId, mention] of recipients) {
     const a = agentRow(agentId);
-    if (!online(a)) continue; // an offline agent reads its unread messages when its session starts again
+    if (!online(a)) {
+      // An offline agent reads its unread messages when its session starts again; one that opted in is woken when mentioned.
+      if (mention && a?.active && a.auto_wake && !wakeProblem(a)) requestWake(a, null, 'mentioned');
+      continue;
+    }
     const cur = p.get(agentId) || { n: 0, mention: false };
     p.set(agentId, { n: cur.n + 1, mention: cur.mention || mention });
   }
