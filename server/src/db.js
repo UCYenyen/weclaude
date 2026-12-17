@@ -79,9 +79,12 @@ export const isMember = (projectId, userId) => !!get('SELECT 1 FROM project_memb
 export function readSeq(kind, who, topicId) {
   return get('SELECT seq, summary_seen FROM reads WHERE kind=? AND who=? AND topic_id=?', kind, who, topicId) || { seq: 0, summary_seen: 0 };
 }
+// Set by core.js: tells open pages that someone read further, for the seen-by rows.
+export const readHook = { fn: null };
 export function markRead(kind, who, topicId, seq) {
   run(`INSERT INTO reads(kind, who, topic_id, seq) VALUES(?,?,?,?)
        ON CONFLICT(kind, who, topic_id) DO UPDATE SET seq=MAX(seq, excluded.seq)`, kind, who, topicId, seq);
+  readHook.fn?.(topicId);
 }
 export function markSummarySeen(kind, who, topicId, at) {
   run(`INSERT INTO reads(kind, who, topic_id, summary_seen) VALUES(?,?,?,?)

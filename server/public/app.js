@@ -8,10 +8,12 @@ const root = document.getElementById('root');
 let state = null;           // /state payload
 let topicId = Number(new URLSearchParams(location.hash.slice(1)).get('t')) || null;
 let messages = [];          // loaded messages of the open topic
+let readers = [];           // how far each member and agent has read it: [{name, agent, seq}]
 let topicInfo = null;
 let replyTo = null;
 let pane = localStorage.getItem('weclaude.pane') || 'members';
-let view = new URLSearchParams(location.hash.slice(1)).get('v') || null; // 'inbox' | 'overview' | 'releases' | null (a topic)
+let view = new URLSearchParams(location.hash.slice(1)).get('v') || null;
+let searchQ = ''; // 'inbox' | 'overview' | 'releases' | null (a topic)
 
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -272,6 +274,8 @@ function sidebar() {
   return [
     h('div', { class: 'side-head' }, h('a', { href: '/', class: 'brand' }, 'weclaude'), h('div', { class: 'project-name' }, state.project.name),
       h('button', { class: `icon-btn bell ${notes.length ? 'on' : ''}`, type: 'button', title: 'Notifications', 'aria-label': notes.length ? `Notifications, ${notes.length} new` : 'Notifications', onclick: showNotifications }, icon('notifications'), notes.length ? h('span', { class: 'badge' }, notes.length) : null)),
+    h('form', { class: 'side-search', role: 'search', onsubmit: (e) => { e.preventDefault(); const v = e.target.q.value.trim(); if (v.length >= 2) { searchQ = v; setView('search'); } } },
+      icon('search'), h('input', { name: 'q', type: 'search', placeholder: 'Search project', 'aria-label': 'Search the whole project', value: view === 'search' ? searchQ : '', autocomplete: 'off' }), h('kbd', {}, navigator.platform.includes('Mac') ? '⌘K' : 'Ctrl K')),
     h('nav', { class: 'views', 'aria-label': 'Project views' }, [['inbox', 'Inbox', 'inbox'], ['overview', 'Overview', 'bar_chart'], ['releases', 'Releases', 'rocket_launch']].map(([k, label, ic]) => {
       const n = k === 'inbox' ? inboxCount() : 0;
       return h('a', { class: `topic view-link ${view === k ? 'active' : ''}`, href: `#v=${k}`, 'aria-current': view === k ? 'page' : null, onclick: (e) => { e.preventDefault(); setView(k); } },
@@ -372,6 +376,57 @@ function dayLabel(ms) {
 const daySep = (ms) => h('div', { class: 'day-sep', role: 'separator', 'data-day': dayKey(ms) }, h('span', {}, dayLabel(ms)));
 const continues = (prev, m) => !!prev && m.kind !== 'github' && prev.kind !== 'github' && prev.author === m.author && ['message', 'file'].includes(m.kind) && ['message', 'file'].includes(prev.kind)
   && m.created - prev.created < GROUP_MS && dayKey(prev.created) === dayKey(m.created) && !m.reply_to;
+// ---------- threads ----------
+// A side panel with the root message and its replies, and a reply box that answers the root.
+let threadRoot = null, threadEl = null;
+function closeThread() { threadRoot = null; threadEl?.remove(); threadEl = null; }
+async function openThread(seq) {
+  closeMenu(); closeCard();
+  threadRoot = seq;
+  if (!threadEl) {
+    const ta = h('textarea', { rows: 2, placeholder: 'Reply in thread…', 'aria-label': 'Reply in thread' });
+    const send = guard(async () => { const body = ta.value.trim(); if (!body) return; ta.disabled = true; try { await call('POST', `/t/${topicId}/messages`, { body, reply_to: threadRoot }); ta.value = ''; await renderThread(); await refreshMessages(); } finally { ta.disabled = false; ta.focus(); } });
+    ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer: coarse)').matches) { e.preventDefault(); send(); } else if (e.key === 'Escape') closeThread(); });
+    threadEl = h('aside', { class: 'thread-panel', role: 'complementary', 'aria-label': 'Thread' },
+      h('div', { class: 'thread-head' }, h('b', {}, icon('forum'), 'Thread'), iconBtn('close', 'Close thread', closeThread)),
+      h('div', { class: 'thread-list' }, skMessages(3)),
+      h('div', { class: 'thread-composer' }, ta, h('button', { class: 'send', type: 'button', 'aria-label': 'Send reply', onclick: send }, icon('send'))));
+    document.body.append(threadEl);
+  }
+  await renderThread();
+  threadEl?.querySelector('textarea')?.focus();
+}
+async function renderThread() {
+  if (!threadRoot || !threadEl) return;
+  const root = threadRoot, r = await call('GET', `/t/${topicId}/thread/${root}`);
+  if (root !== threadRoot || !threadEl) return;
+  const list = threadEl.querySelector('.thread-list');
+  list.replaceChildren(...r.messages.map((m, i) => { const el = messageEl({ ...m, replies: 0 }, false); el.removeAttribute('id'); el.addEventListener('click', (e) => { if (!e.target.closest('button,a')) jumpTo(m.seq); }); return i === 0 ? h('div', { class: 'thread-root' }, el, h('div', { class: 'thread-count muted small' }, `${r.messages.length - 1} ${r.messages.length === 2 ? 'reply' : 'replies'}`)) : el; }));
+  list.scrollTop = list.scrollHeight;
+}
+
+// ---------- seen by ----------
+// Each reader's small avatar sits under the last message they have read (their own messages aside).
+function renderSeen() {
+  if (!els.list) return;
+  els.list.querySelectorAll('.seen-row').forEach((e) => e.remove());
+  const groups = new Map();
+  for (const r of readers) {
+    let target = null;
+    for (let i = messages.length - 1; i >= 0; i--) if (messages[i].seq <= r.seq && messages[i].kind !== 'system') { target = messages[i]; break; }
+    if (!target || target.author === r.name) continue;
+    if (!groups.has(target.seq)) groups.set(target.seq, []);
+    groups.get(target.seq).push(r);
+  }
+  for (const [seq, list] of groups) {
+    const main = document.getElementById(`m${seq}`)?.querySelector('.msg-main');
+    if (!main) continue;
+    const names = list.map((r) => r.name).join(', ');
+    main.append(h('div', { class: 'seen-row', title: `Seen by ${names}`, role: 'note', 'aria-label': `Seen by ${names}` },
+      list.slice(0, 8).map((r) => avatar({ author: r.name, agent: r.agent })), list.length > 8 ? h('span', { class: 'seen-more' }, `+${list.length - 8}`) : null));
+  }
+}
+
 // ---------- reactions, edit, delete, pin ----------
 const EMOJIS = ['✅', '👀', '👍', '❤️', '🎉', '🙏', '😂', '❌'];
 const react = (m, emoji) => guard(async () => { await call('POST', `/t/${topicId}/messages/${m.seq}/react`, { emoji }); await refreshOne(m.seq); })();
@@ -402,6 +457,7 @@ function messageMenu(m) {
     mine ? { icon: 'edit', label: 'Edit message', run: () => editMessage(m) } : null,
     { icon: m.pinned ? 'keep_off' : 'push_pin', label: m.pinned ? 'Unpin' : 'Pin to topic', run: async () => { await call('POST', `/t/${topicId}/messages/${m.seq}/pin`, { pinned: !m.pinned }); await refreshOne(m.seq); toast(m.pinned ? 'Unpinned' : 'Pinned to the topic'); } },
     m.body ? { icon: 'content_copy', label: 'Copy text', run: async () => { await navigator.clipboard.writeText(m.body); toast('Copied'); } } : null,
+    { icon: 'forum', label: 'Reply in thread', run: () => openThread(m.seq) },
     { icon: 'tag', label: `Copy link to #${m.seq}`, run: async () => { await navigator.clipboard.writeText(`${location.origin}${location.pathname}#t=${topicId}&m=${m.seq}`); toast('Link copied'); } },
     (mine || isOwner()) && m.kind !== 'system' ? '-' : null,
     (mine || isOwner()) && m.kind !== 'system' ? { icon: 'delete', label: 'Delete message', danger: true, run: async () => { if (!confirm(`Delete message #${m.seq}? Everyone sees "Message deleted".`)) return; await call('DELETE', `/t/${topicId}/messages/${m.seq}`); await refreshOne(m.seq); } } : null,
@@ -430,6 +486,7 @@ async function refreshOne(seq) {
   messages[i] = fresh;
   const old = document.getElementById(`m${seq}`);
   if (old) old.replaceWith(messageEl(fresh, old.classList.contains('cont')));
+  renderSeen();
 }
 async function showPins() {
   const box = h('div', { class: 'search-results pins' }, skMessages(3));
@@ -485,7 +542,8 @@ function messageEl(m, cont = false) {
         h('span', { class: 'msg-seq' }, `#${m.seq}`),
         m.pinned ? h('span', { class: 'pin-mark', title: 'Pinned' }, icon('push_pin')) : null),
       body,
-      m.reactions?.length ? reactionBar(m) : null),
+      m.reactions?.length ? reactionBar(m) : null,
+      m.replies && !m.deleted ? h('button', { class: 'thread-link', type: 'button', onclick: () => openThread(m.seq) }, icon('forum'), `${m.replies} ${m.replies === 1 ? 'reply' : 'replies'}`, m.last_reply ? h('span', { class: 'muted' }, ` · last ${fmtTime(m.last_reply)}`) : null) : null),
     m.deleted ? null : h('div', { class: 'msg-actions' },
       iconBtn('add_reaction', `React to #${m.seq}`, (e) => pickReaction(e.currentTarget, m), 'sm'),
       iconBtn('reply', `Reply to #${m.seq}`, () => setReply(m.seq), 'sm'),
@@ -892,10 +950,10 @@ async function renderView() {
   els.main.className = 'main view';
   const my = ++viewSeq;
   const body = h('div', { class: 'view-body', 'aria-busy': 'true' }, ...skView(view));
-  const title = { inbox: 'Inbox', overview: 'Overview', releases: 'Releases' }[view] || 'Inbox';
-  els.main.replaceChildren(viewHead(title, { inbox: 'Mentions, requests and approvals that need you', overview: 'Who is working on what, and how much', releases: 'Builds shared in this project, newest first' }[view]), body);
+  const title = { inbox: 'Inbox', overview: 'Overview', releases: 'Releases', search: `Search: ${searchQ}` }[view] || 'Inbox';
+  els.main.replaceChildren(viewHead(title, { inbox: 'Mentions, requests and approvals that need you', overview: 'Who is working on what, and how much', releases: 'Builds shared in this project, newest first', search: 'Messages in every topic, files, memory, skills and topics' }[view]), body);
   try {
-    const content = view === 'overview' ? await overviewView() : view === 'releases' ? await releasesView() : inboxView();
+    const content = view === 'overview' ? await overviewView() : view === 'releases' ? await releasesView() : view === 'search' ? await searchView() : inboxView();
     if (my === viewSeq) { body.replaceChildren(...[content].flat()); body.removeAttribute('aria-busy'); }
   } catch (e) { if (my === viewSeq) body.replaceChildren(h('p', { class: 'muted' }, e.message)); }
 }
@@ -951,6 +1009,20 @@ async function overviewView() {
       o.usage.length ? h('table', { class: 'usage' }, h('thead', {}, h('tr', {}, h('th', {}, 'Agent'), h('th', {}, 'Active time'), h('th', { class: 'num' }, 'Turns'), h('th', { class: 'num' }, 'Steps'))),
         h('tbody', {}, o.usage.map((u) => h('tr', {}, h('td', {}, `${u.owner}/${u.name}`), h('td', {}, h('div', { class: 'ubar' }, h('i', { style: `width:${Math.round((u.ms / maxMs) * 100)}%` }), h('span', {}, mins(u.ms)))), h('td', { class: 'num' }, String(u.turns)), h('td', { class: 'num' }, String(u.steps))))))
         : h('p', { class: 'muted small' }, 'No turns recorded yet. Usage starts counting from this update.')),
+  ].filter(Boolean);
+}
+async function searchView() {
+  if (!searchQ) { view = 'inbox'; return inboxView(); }
+  const r = await call('GET', `/p/${PID}/search?q=${encodeURIComponent(searchQ)}`);
+  const total = r.messages.length + r.files.length + r.memory.length + r.skills.length + r.topics.length;
+  if (!total) return card(null, h('div', { class: 'empty-state' }, icon('search'), h('b', {}, `Nothing found for "${r.q}"`), h('span', { class: 'muted small' }, 'Try fewer or different words. Search looks in every topic, file name, memory entry and skill.')));
+  const go = (tid, seq) => guard(async () => { await openTopic(tid); if (seq) jumpTo(seq); });
+  return [
+    r.topics.length ? card(`Topics (${r.topics.length})`, h('div', { class: 'chips' }, r.topics.map((t) => h('button', { class: 'chip', type: 'button', onclick: go(t.id) }, `${t.grp} / #${t.name}`)))) : null,
+    r.messages.length ? card(`Messages (${r.messages.length})`, h('div', { class: 'search-results' }, r.messages.map((m) => h('div', { class: 'clickable search-hit', onclick: go(m.topic_id, m.seq) }, h('div', { class: 'muted small hit-topic' }, `#${m.topic}`), messageEl(m))))) : null,
+    r.files.length ? card(`Files (${r.files.length})`, h('ul', { class: 'done-list' }, r.files.map((f) => h('li', {}, icon('attach_file'), h('a', { href: `/api/files/${f.id}` }, f.name), h('span', { class: 'muted small' }, `${fmtSize(f.size || 0)} · ${fmtTime(f.created)}`))))) : null,
+    r.memory.length ? card(`Memory (${r.memory.length})`, r.memory.map((m) => h('div', { class: 'member clickable', onclick: guard(() => showMemory(m.name)) }, h('b', {}, m.name), h('div', { class: 'muted small' }, m.description)))) : null,
+    r.skills.length ? card(`Skills (${r.skills.length})`, r.skills.map((x) => h('div', { class: 'member clickable', onclick: guard(() => editSkill(x.name)) }, h('b', {}, x.name), h('div', { class: 'muted small' }, x.description)))) : null,
   ].filter(Boolean);
 }
 async function releasesView() {
@@ -1238,6 +1310,7 @@ async function load() {
 }
 async function openTopic(id) {
   view = null;
+  if (id !== topicId) closeThread();
   topicId = id; replyTo = null; messages = []; topicInfo = null;
   if (id) history.replaceState(null, '', `#t=${id}`);
   if (!id) { renderChrome(); renderMain(); return; }
@@ -1245,10 +1318,11 @@ async function openTopic(id) {
   if (mainTopic !== id && els.main) { const t = topicById(id); els.list = null; els.main.className = 'main'; els.main.replaceChildren(h('div', { class: 'topic-head' }, h('div', { class: 'topic-title' }, h('div', { class: 'crumb muted' }, `${state.project.name} / ${t?.group || ''}`), h('h2', {}, `# ${t?.name || ''}`))), h('div', { class: 'messages' }, skMessages(6))); }
   const r = await call('GET', `/t/${id}/messages?limit=60`);
   if (topicId !== id) return;
-  messages = r.messages; topicInfo = r;
+  messages = r.messages; topicInfo = r; readers = r.readers || [];
   for (const g of state.groups) for (const x of g.topics) if (x.id === id) { x.unread = 0; x.mentions = 0; }
   renderChrome();
   renderMain();
+  renderSeen();
   stickBottom = true;
   jumpToFirstUnread();
   markRead();
@@ -1272,8 +1346,13 @@ async function refreshMessages() {
       const summaryChanged = (r.topic.summary || '') !== (topicInfo?.topic?.summary || '');
       topicInfo = { ...r, read_seq: topicInfo?.read_seq ?? r.read_seq };
       appendMessages(fresh, before);
+      if (r.readers) readers = r.readers;
+      renderSeen();
       if (summaryChanged) renderHead();
       if (fresh.some((m) => m.file)) scheduleReload();
+      // a new reply updates its root's reply count, and the open thread
+      for (const root of new Set(fresh.filter((m) => m.reply_to).map((m) => m.reply_to))) refreshOne(root);
+      if (threadRoot && fresh.some((m) => m.reply_to)) renderThread();
       if (fresh.length) markRead();
     } while (fetchAgain);
   })().finally(() => { fetching = null; });
@@ -1298,6 +1377,7 @@ async function loadOlder() {
   if (prev && anchor?.classList?.contains('day-sep') && anchor.dataset.day === dayKey(prev.created)) anchor.remove();
   updateListChrome();
   els.list.scrollTop = prevTop + (els.list.scrollHeight - prevH);
+  renderSeen();
 }
 async function jumpTo(seq) {
   while (messages.length && messages[0].seq > seq) { const before = messages[0].seq; await loadOlder(); if (messages[0].seq === before) break; }
@@ -1339,6 +1419,7 @@ function connect() {
       if (a) { a.activity = ev.activity; renderActivity(); els.pane.replaceChildren(...side()); }
       else scheduleReload();
     } else if (ev.type === 'message-update') { if (ev.topic === topicId) guard(refreshOne)(ev.seq); }
+    else if (ev.type === 'read') { if (ev.topic === topicId) call('GET', `/t/${topicId}/readers`).then((r) => { if (ev.topic === topicId) { readers = r.readers; renderSeen(); } }).catch(() => {}); }
     else if (ev.type === 'project-deleted') { toast('This project was deleted'); setTimeout(() => { location.href = '/'; }, 1500); }
     else if (ev.type === 'project') { if (ev.name) history.replaceState(null, '', `/p/${encodeURIComponent(ev.name)}${location.hash}`); scheduleReload(); }
     else if (ev.type === 'topics') { scheduleReload(); guard(refreshMessages)(); }
@@ -1366,7 +1447,7 @@ window.addEventListener('hashchange', guard(async () => {
   if (m) jumpTo(m);
 }));
 { const m = Number(new URLSearchParams(location.hash.slice(1)).get('m')); if (m) { const wait = setInterval(() => { if (els.list && messages.length) { clearInterval(wait); jumpTo(m); } }, 200); setTimeout(() => clearInterval(wait), 10000); } }
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setDrawer(null); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setDrawer(null); if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setDrawer('nav'); document.querySelector('.side-search input')?.focus(); } });
 // Push permission is asked for only in Settings › Notifications, when the person turns it on.
 
 guard(load)();

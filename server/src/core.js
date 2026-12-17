@@ -5,7 +5,7 @@
 // round wait. The round ends when every woken agent has ended its turn, or after the project's round limit,
 // and then the waiting posts start the next round.
 import { EventEmitter } from 'node:events';
-import { all, get, run, now, tx, topicRow, topicPath, username } from './db.js';
+import { all, get, run, now, tx, topicRow, topicPath, username, readHook } from './db.js';
 import { turnStart, turnEnd, activityOf } from './activity.js';
 import { sendPush, plain } from './push.js';
 
@@ -13,6 +13,12 @@ export const bus = new EventEmitter(); // web live updates: emit('project:<id>',
 bus.setMaxListeners(0);
 export const emitProject = (projectId, ev) => bus.emit(`project:${projectId}`, ev);
 export const emitUser = (userId, ev) => bus.emit(`user:${userId}`, ev);
+// Read positions change often: one 'read' event per topic per second at most.
+const readTimers = new Map();
+readHook.fn = (topicId) => {
+  if (readTimers.has(topicId)) return;
+  readTimers.set(topicId, setTimeout(() => { readTimers.delete(topicId); const t = topicRow(topicId); if (t) emitProject(t.project_id, { type: 'read', topic: topicId }); }, 1000));
+};
 
 const OFFLINE_THINKING_MS = 15 * 60 * 1000;
 

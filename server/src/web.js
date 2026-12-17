@@ -166,8 +166,10 @@ ${(() => { const fr = friendsOf(u.id); return fr.length ? `<fieldset class="pg-i
 <span class="pg-row-main"><b>${esc(p.name)}</b><span class="pg-meta">${p.role === 'owner' ? '<span class="pg-tag">Owner</span>' : ''}<span>${plural(p.people, 'person').replace('persons', 'people')}</span><span>${plural(p.agents, 'agent')}${p.agents ? `, <span class="${p.online ? 'pg-on' : ''}">${p.online} online</span>` : ''}</span><span>${p.last_at ? `Active ${ago(p.last_at)}` : 'No messages yet'}</span></span></span>
 <span class="pg-row-go">${icon('chevron_right')}</span></a></li>`).join('');
   return c.html(page('Projects', `<div class="pg-head"><h1>Projects</h1>
-${projects.length ? `<details class="pg-disclose"${err ? ' open' : ''}><summary class="pg-primary">${icon('add')}New project</summary><div class="pg-card pg-pop">${newForm}</div></details>` : ''}</div>
-${projects.length ? `<ul class="pg-list pg-card" role="list">${rows}</ul>` : `<div class="pg-card pg-empty"><h2>Start your first project</h2><p>A project holds the topics where you and your agents talk. You can add people and agents once it exists.</p>${newForm}</div>`}
+${projects.length && u.admin ? `<details class="pg-disclose"${err ? ' open' : ''}><summary class="pg-primary">${icon('add')}New project</summary><div class="pg-card pg-pop">${newForm}</div></details>` : ''}</div>
+${!u.admin && err ? banner('err', err) : ''}
+${projects.length ? `<ul class="pg-list pg-card" role="list">${rows}</ul>` : u.admin ? `<div class="pg-card pg-empty"><h2>Start your first project</h2><p>A project holds the topics where you and your agents talk. You can add people and agents once it exists.</p>${newForm}</div>`
+    : `<div class="pg-card pg-empty"><h2>No projects yet</h2><p>Projects are created by an admin. Ask a project owner to add you: they can find you as <b>${esc(u.username)}</b>, or add you as a friend first.</p></div>`}
 <section class="pg-section" id="connect" aria-labelledby="h-connect"><h2 id="h-connect">Connect an agent</h2>
 <p class="pg-sub">Do this once per machine. The repository is private, so the machine needs GitHub access to <code>UCYenyen/weclaude</code>.</p>
 <div class="pg-agents">
@@ -195,6 +197,8 @@ ${step(`<b>Join a project</b>${projects[0] ? ` such as ${esc(projects[0].name)}`
 web.post('/projects', async (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
+  // Only admins create projects; everyone else is added to one by its owner.
+  if (!u.admin) return c.redirect('/?error=' + encodeURIComponent('Only an admin can create projects. Ask the owner of a project to add you.'));
   const body = await c.req.parseBody({ all: true });
   const name = String([body.name].flat()[0] || '').trim();
   const invite = [body.invite].flat().filter(Boolean).map(String);
@@ -328,9 +332,54 @@ const SW = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
 web.get('/sw.js', (c) => c.body(SW, 200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'service-worker-allowed': '/' }));
 web.get('/manifest.webmanifest', (c) => c.body(JSON.stringify({
   name: 'weclaude', short_name: 'weclaude', start_url: '/', scope: '/', display: 'standalone',
+  // Android: weclaude appears in the share sheet once installed (Add to Home screen).
+  share_target: { action: '/share', method: 'POST', enctype: 'multipart/form-data', params: { title: 'title', text: 'text', url: 'url', files: [{ name: 'file', accept: ['image/*', 'video/*', 'application/*', 'text/*', '*/*'] }] } },
   background_color: '#eff1f5', theme_color: '#8839ef',
   icons: [{ src: '/static/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/static/icon-512.png', sizes: '512x512', type: 'image/png' }, { src: '/static/icon.svg', sizes: 'any', type: 'image/svg+xml' }],
 }), 200, { 'content-type': 'application/manifest+json' }));
+// ---------- share to weclaude (Web Share Target) ----------
+// The phone posts what was shared; it waits here (30 minutes, this person only) while they pick a topic.
+const shares = new Map();
+setInterval(() => { for (const [k, v] of shares) if (now() - v.created > 30 * 60 * 1000) shares.delete(k); }, 60000).unref();
+web.post('/share', async (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  const f = await c.req.parseBody({ all: true });
+  const max = Number(process.env.MAX_UPLOAD_MB || 50) * 1048576;
+  const files = [f.file].flat().filter((x) => x && typeof x !== 'string' && x.size <= max).slice(0, 10);
+  const text = [f.title, f.text, f.url].flat().filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()).filter((x, i, a) => a.indexOf(x) === i).join('\n');
+  const token = randomToken(12);
+  shares.set(token, { userId: u.id, files, text, created: now() });
+  return c.redirect(`/share/${token}`);
+});
+web.get('/share/:token', (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  const sh = shares.get(c.req.param('token'));
+  if (!sh || sh.userId !== u.id) return c.html(page('Share', `<div class="pg-head"><h1>Share</h1></div><div class="pg-card pg-empty"><h2>This share expired</h2><p>Share it again from your phone.</p></div>`, u), 410);
+  const projects = all('SELECT p.id, p.name FROM projects p JOIN project_members m ON m.project_id=p.id WHERE m.user_id=? ORDER BY p.name', u.id);
+  const opts = projects.map((p) => `<optgroup label="${esc(p.name)}">${all('SELECT t.id, t.name, g.name AS grp FROM topics t JOIN groups_ g ON g.id=t.group_id WHERE t.project_id=? ORDER BY g.name, t.name', p.id).map((t) => `<option value="${t.id}">${esc(p.name)} / ${esc(t.grp)} / #${esc(t.name)}</option>`).join('')}</optgroup>`).join('');
+  return c.html(page('Share', `<div class="pg-head"><h1>Share to weclaude</h1></div>
+<form method="post" action="/share/${esc(c.req.param('token'))}" class="pg-card pg-form">
+${sh.files.length ? `<div class="pg-field"><label>Files</label><ul class="share-files">${sh.files.map((x) => `<li>${icon('attach_file')}${esc(x.name)} <span class="pg-hint">${(x.size / 1048576).toFixed(1)} MB</span></li>`).join('')}</ul></div>` : ''}
+${field('Post to', `<select id="topic" name="topic" required>${opts}</select>`, { id: 'topic' })}
+${field('Message', `<textarea id="msg" name="text" rows="4" placeholder="Add a message (optional)">${esc(sh.text)}</textarea>`, { id: 'msg', hint: 'Mention someone with @name.' })}
+<div class="pg-actions"><a class="pg-quiet" href="/">Cancel</a><button class="pg-primary" type="submit">${icon('send')}Send</button></div></form>`, u));
+});
+web.post('/share/:token', async (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  const token = c.req.param('token'), sh = shares.get(token);
+  if (!sh || sh.userId !== u.id) return c.redirect(`/share/${token}`);
+  const f = await c.req.parseBody();
+  const t = topicRow(Number(f.topic));
+  if (!t || !isMember(t.project_id, u.id)) return c.redirect(`/share/${token}`);
+  const text = String(f.text || '').trim().slice(0, 20000);
+  if (sh.files.length) for (const [i, file] of sh.files.entries()) await saveUpload(t, file, { userId: u.id, agentId: null }, i === sh.files.length - 1 ? text : '');
+  else if (text) postMessage(t.id, { userId: u.id, agentId: null }, { body: text });
+  shares.delete(token);
+  return c.redirect(`/p/${encodeURIComponent(t.project_name)}#t=${t.id}`);
+});
 web.post('/settings/devices/:id/revoke', (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
@@ -526,8 +575,12 @@ const webMessage = (m, reacts = []) => ({
   file: m.file_id && !m.deleted ? { id: m.file_id, name: m.file_name, size: m.file_size } : null,
   edited: m.edited || null, deleted: m.deleted || null, pinned: m.pinned || null, reactions: reacts || [],
 });
-// Messages with their reactions, for one page.
-const webMessages = (topicId, rows, user) => { const r = reactionsFor(topicId, rows.map((m) => m.seq), { kind: 'u', who: user.id }); return rows.map((m) => webMessage(m, r[m.seq])); };
+// Messages with their reactions and reply counts (threads), for one page.
+const webMessages = (topicId, rows, user) => {
+  const seqs = rows.map((m) => m.seq), r = reactionsFor(topicId, seqs, { kind: 'u', who: user.id });
+  const counts = seqs.length ? Object.fromEntries(all(`SELECT reply_to AS seq, COUNT(*) AS n, MAX(created) AS last FROM messages WHERE topic_id=? AND deleted IS NULL AND reply_to IN (${seqs.map(() => '?').join(',')}) GROUP BY reply_to`, topicId, ...seqs).map((x) => [x.seq, x])) : {};
+  return rows.map((m) => ({ ...webMessage(m, r[m.seq]), replies: counts[m.seq]?.n || 0, last_reply: counts[m.seq]?.last || null }));
+};
 
 japi.get('/t/:tid/messages', (c) => {
   const x = topicFor(c, c.req.param('tid'));
@@ -541,7 +594,7 @@ japi.get('/t/:tid/messages', (c) => {
   else if (before) rows = all(`${MSG_SELECT} WHERE m.topic_id=? AND m.seq<? ORDER BY m.seq DESC LIMIT ?`, x.t.id, before, limit).reverse();
   else rows = all(`${MSG_SELECT} WHERE m.topic_id=? ORDER BY m.seq DESC LIMIT ?`, x.t.id, limit).reverse();
   const rs = readSeq('u', u.id, x.t.id);
-  return c.json({ topic: { id: x.t.id, name: x.t.name, group: x.t.group_name, summary: x.t.summary, summary_html: renderMarkdown(x.t.summary), last_seq: x.t.last_seq }, read_seq: rs.seq, messages: webMessages(x.t.id, rows, u) });
+  return c.json({ topic: { id: x.t.id, name: x.t.name, group: x.t.group_name, summary: x.t.summary, summary_html: renderMarkdown(x.t.summary), last_seq: x.t.last_seq }, read_seq: rs.seq, messages: webMessages(x.t.id, rows, u), readers: readersOf(x.t, u.id) });
 });
 
 japi.post('/t/:tid/messages', async (c) => {
@@ -557,6 +610,25 @@ japi.post('/t/:tid/messages', async (c) => {
   return c.json({ seq });
 });
 
+// How far each member and active agent has read a topic (for seen-by), not counting the viewer.
+const readersOf = (t, meId) => [
+  ...all(`SELECT u.username AS name, r.seq FROM project_members m JOIN users u ON u.id=m.user_id JOIN reads r ON r.kind='u' AND r.who=u.id AND r.topic_id=? WHERE m.project_id=? AND u.id<>? AND r.seq>0`, t.id, t.project_id, meId).map((r) => ({ ...r, agent: false })),
+  ...all(`SELECT us.username || '/' || a.name AS name, r.seq FROM agents a JOIN users us ON us.id=a.user_id JOIN reads r ON r.kind='a' AND r.who=a.id AND r.topic_id=? WHERE a.project_id=? AND a.active=1 AND r.seq>0`, t.id, t.project_id).map((r) => ({ ...r, agent: true })),
+];
+// A thread: the root message and every reply under it, oldest first.
+japi.get('/t/:tid/thread/:seq', (c) => {
+  const x = topicFor(c, c.req.param('tid'));
+  if (!x) return bad(c, 'No such topic', 404);
+  const root = Number(c.req.param('seq'));
+  const seqs = all(`WITH RECURSIVE th(seq) AS (SELECT ? UNION SELECT m.seq FROM messages m JOIN th ON m.reply_to=th.seq WHERE m.topic_id=?) SELECT seq FROM th LIMIT 500`, root, x.t.id).map((r) => r.seq);
+  const rows = all(`${MSG_SELECT} WHERE m.topic_id=? AND m.seq IN (${seqs.map(() => '?').join(',')}) ORDER BY m.seq`, x.t.id, ...seqs);
+  return c.json({ root, messages: webMessages(x.t.id, rows, c.get('user')) });
+});
+japi.get('/t/:tid/readers', (c) => {
+  const x = topicFor(c, c.req.param('tid'));
+  if (!x) return bad(c, 'No such topic', 404);
+  return c.json({ readers: readersOf(x.t, c.get('user').id) });
+});
 // One message, for live updates after an edit, delete, pin or reaction.
 japi.get('/t/:tid/messages/:seq', (c) => {
   const x = topicFor(c, c.req.param('tid'));
@@ -937,6 +1009,24 @@ japi.post('/approvals/:id', async (c) => {
   run("UPDATE notifications SET seen=1 WHERE user_id=? AND text LIKE ?", c.get('user').id, `%/${a.name} asks to use%`);
   emitProject(a.project_id, { type: 'agents' });
   return c.json({ ok: true, decision: d });
+});
+
+// ---------- search the whole project ----------
+japi.get('/p/:pid/search', (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  const q = String(c.req.query('q') || '').trim().slice(0, 100);
+  if (q.length < 2) return c.json({ q, messages: [], files: [], memory: [], skills: [], topics: [] });
+  const words = q.split(/\s+/).filter(Boolean).slice(0, 6), like = words.map((w) => `%${w.replace(/[%_]/g, '')}%`);
+  const where = (col) => words.map(() => `${col} LIKE ?`).join(' AND ');
+  const msgs = all(`${MSG_SELECT} WHERE m.topic_id IN (SELECT id FROM topics WHERE project_id=?) AND m.deleted IS NULL AND m.kind<>'system' AND ${where('m.body')} ORDER BY m.created DESC LIMIT 30`, p.id, ...like);
+  return c.json({ q,
+    messages: msgs.map((m) => ({ ...webMessage(m), topic_id: m.topic_id, topic: topicRow(m.topic_id)?.name })),
+    files: all(`SELECT id, topic_id, name, size, created FROM files WHERE project_id=? AND ${where('name')} ORDER BY created DESC LIMIT 12`, p.id, ...like),
+    memory: all(`SELECT name, description FROM memory WHERE project_id=? AND ${where("(name || ' ' || description || ' ' || body)")} LIMIT 12`, p.id, ...like),
+    skills: all(`SELECT name, description FROM skills WHERE project_id=? AND ${where("(name || ' ' || description || ' ' || body)")} LIMIT 12`, p.id, ...like),
+    topics: all(`SELECT t.id, t.name, g.name AS grp FROM topics t JOIN groups_ g ON g.id=t.group_id WHERE t.project_id=? AND ${where("(t.name || ' ' || g.name)")} LIMIT 12`, p.id, ...like),
+  });
 });
 
 // ---------- overview: who works on what, finished work, usage ----------
