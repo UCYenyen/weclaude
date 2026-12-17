@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY, project_id INTEGER REF
 CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, project_id INTEGER, topic_id INTEGER, seqs TEXT, ranked TEXT, idx INTEGER DEFAULT 0, assigned_at INTEGER, objected INTEGER DEFAULT 0, done INTEGER DEFAULT 0, created INTEGER);
 CREATE TABLE IF NOT EXISTS skills(id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE, name TEXT, description TEXT, body TEXT, updated INTEGER, UNIQUE(project_id, name));
 CREATE TABLE IF NOT EXISTS skill_files(skill_id INTEGER REFERENCES skills(id) ON DELETE CASCADE, path TEXT, content TEXT, PRIMARY KEY(skill_id, path));
+CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE, topic_id INTEGER, title TEXT, body TEXT DEFAULT '', status TEXT DEFAULT 'todo', agent_id INTEGER, created_by INTEGER, created INTEGER, updated INTEGER, link TEXT DEFAULT '', note TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS transcripts(file_id INTEGER PRIMARY KEY, topic_id INTEGER, seq INTEGER, status TEXT DEFAULT 'pending', text TEXT, seconds REAL, error TEXT, created INTEGER, done INTEGER, applied INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY, agent_id INTEGER REFERENCES agents(id) ON DELETE CASCADE, project_id INTEGER, topic_id INTEGER, start INTEGER, end INTEGER, steps INTEGER);
 CREATE INDEX IF NOT EXISTS turns_project ON turns(project_id, end);
 CREATE TABLE IF NOT EXISTS approvals(id INTEGER PRIMARY KEY, agent_id INTEGER REFERENCES agents(id) ON DELETE CASCADE, project_id INTEGER, tool TEXT, detail TEXT, created INTEGER, decided INTEGER, decision TEXT, decided_by INTEGER, message TEXT);

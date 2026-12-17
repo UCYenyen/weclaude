@@ -281,11 +281,11 @@ api.post('/agent/upload', async (c) => {
   return text(c, `Uploaded "${file.name}" as file f${id}, posted #${seq} in ${topicPath(t)}.`);
 });
 
-export async function saveUpload(t, file, author, caption) {
+export async function saveUpload(t, file, author, caption, opts = {}) {
   const name = String(file.name || 'file').replace(/[\/\\\0]/g, '_').slice(0, 200);
   const id = Number(run('INSERT INTO files(topic_id, project_id, name, size, mime, user_id, agent_id, created) VALUES(?,?,?,?,?,?,?,?)', t.id, t.project_id, name, file.size, file.type || 'application/octet-stream', author.userId, author.agentId ?? null, now()).lastInsertRowid);
   await writeFile(`${DATA_DIR}/files/${id}`, Buffer.from(await file.arrayBuffer()));
-  const { seq } = postMessage(t.id, author, { body: caption.trim(), kind: 'file', fileId: id });
+  const { seq } = postMessage(t.id, author, { body: caption.trim(), kind: 'file', fileId: id, meta: opts.meta || null, wake: opts.wake ?? true });
   return { id, seq };
 }
 

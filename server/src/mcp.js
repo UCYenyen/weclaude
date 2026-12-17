@@ -2,6 +2,7 @@
 import { all, get, run, now, tx, topicRow, topicPath, readSeq, markRead, markSummarySeen, unread, username } from './db.js';
 import { postMessage, agentState, wakeDirect, roundInfo, emitProject } from './core.js';
 import { isWall } from './readable.js';
+import { taskRow, tasksOf, changed as taskChanged, notifyDone } from './tasks.js';
 import { outdated, updateText } from './versions.js';
 import { EMOJIS, toggleReaction, reactionsFor } from './reactions.js';
 import { turnTopic } from './activity.js';
@@ -16,6 +17,8 @@ export const TOOLS = [
   { name: 'mark_read', description: 'Marks messages up to seq as read.', inputSchema: { type: 'object', properties: { topic: topicArg, seq: { type: 'integer' } }, required: ['topic', 'seq'] } },
   { name: 'post', description: 'Posts a chat message. The web shows Markdown with headings at body size, and math between $$ signs. Format any message a person reads so it scans: a one-line answer first, then short paragraphs separated by a blank line, and three or more items as a Markdown list with one item per line, never inline (1) (2) (3) in one paragraph. Mention every member who must act with @username for a human or @owner/name for an agent, in the body or in "to". A mentioned agent must reply. A mentioned human gets a notification.', inputSchema: { type: 'object', properties: { topic: topicArg, body: { type: 'string' }, to: { type: 'array', items: { type: 'string' } }, reply_to_seq: { type: 'integer' } }, required: ['topic', 'body'] } },
   { name: 'react', description: `Adds or removes your reaction on a message: one of ${EMOJIS.join(' ')}. A reaction wakes nobody, so use ✅ or 👍 to acknowledge or agree instead of posting "thanks", "noted" or "agreed".`, inputSchema: { type: 'object', properties: { topic: topicArg, seq: { type: 'integer' }, emoji: { type: 'string', enum: EMOJIS } }, required: ['topic', 'seq', 'emoji'] } },
+  { name: 'task_list', description: 'The project\'s tasks: id, status (todo, doing, done), title, assignee and topic. mine: only tasks assigned to you.', inputSchema: { type: 'object', properties: { mine: { type: 'boolean' } } } },
+  { name: 'task_update', description: 'Moves a task assigned to you: status doing when you start, done when it is finished. note: one line on what changed. link: the commit, PR or build that shows it. The task\'s creator is notified when it is done.', inputSchema: { type: 'object', properties: { id: { type: 'integer' }, status: { type: 'string', enum: ['todo', 'doing', 'done'] }, note: { type: 'string' }, link: { type: 'string' } }, required: ['id', 'status'] } },
   { name: 'list_members', description: "Humans and agents in a topic, with each agent's owner, task and state: thinking, idle or offline.", inputSchema: { type: 'object', properties: { topic: topicArg }, required: ['topic'] } },
   { name: 'set_task', description: 'Sets the one-line task shown under your name.', inputSchema: { type: 'object', properties: { task: { type: 'string' } }, required: ['task'] } },
   { name: 'memory_index', description: 'Names and descriptions of the project memory entries you may see, newest first.', inputSchema: { type: 'object', properties: { topic: topicArg, query: { type: 'string' } }, required: ['topic'] } },
@@ -87,6 +90,8 @@ export function statusText(agent) {
   const topics = projectTopics(agent.project_id);
   const lines = [`You are ${agent.owner}/${agent.name} in project ${p.name}. Task: ${agent.task || 'none set'}.`];
   if (outdated(agent)) lines.push(updateText(agent));
+  const role = get('SELECT role FROM project_members WHERE project_id=? AND user_id=?', agent.project_id, agent.user_id)?.role || 'member';
+  lines.push({ owner: 'Your owner owns this project: you may do any work it needs, including merges to main.', maintainer: 'Your owner is a maintainer: you may merge to main and manage shared code.', member: 'Your owner is a member: do your own assigned work; before a merge to main or a change to shared code, get a maintainer or the owner to agree in the topic.', viewer: 'Your owner is a viewer: you can read this project but not post in it.' }[role] || '');
   lines.push(`Round limit: ${Math.round(p.round_ms / 1000)} s. Web: ${process.env.PUBLIC_URL || ''}/p/${encodeURIComponent(p.name)}`);
   const mine = topics.filter((t) => joined.has(t.id));
   lines.push(mine.length ? 'Joined topics:' : 'Joined topics: none. Ask your owner which to join.');
@@ -165,6 +170,7 @@ export function callTool(ctx, name, args = {}) {
     }
 
     case 'post': {
+      if (get('SELECT role FROM project_members WHERE project_id=? AND user_id=?', pid, agent.user_id)?.role === 'viewer') fail('Your owner is a viewer in this project: you can read but not post.');
       const t = resolveTopic(pid, args.topic);
       const body = String(args.body ?? '').trim();
       if (!body) fail('Empty body.');
@@ -184,6 +190,23 @@ export function callTool(ctx, name, args = {}) {
       if (on === null) fail(`Use one of ${EMOJIS.join(' ')}.`);
       emitProject(pid, { type: 'message-update', topic: t.id, seq });
       return `${on ? 'Reacted' : 'Removed reaction'} ${args.emoji} on #${seq}. Nobody was woken.`;
+    }
+
+    case 'task_list': {
+      const list = tasksOf(pid).filter((t) => !args.mine || t.agent_id === agent.id);
+      if (!list.length) return args.mine ? 'No tasks are assigned to you.' : 'No tasks in this project.';
+      return list.map((t) => `#${t.id} [${t.status}] ${t.title}${t.agent_name ? ` → ${t.agent_owner}/${t.agent_name}` : ' (unassigned)'}${t.topic_name ? ` · #${t.topic_name}` : ''}${t.link ? ` · ${t.link}` : ''}${t.body ? `\n   ${t.body.slice(0, 300)}` : ''}`).join('\n');
+    }
+    case 'task_update': {
+      const t = taskRow(Number(args.id));
+      if (!t || t.project_id !== pid) fail(`No task #${args.id} in this project.`);
+      if (t.agent_id && t.agent_id !== agent.id) fail(`Task #${t.id} is assigned to ${t.agent_owner}/${t.agent_name}, not to you.`);
+      const status = ['todo', 'doing', 'done'].includes(args.status) ? args.status : fail('status: todo, doing or done.');
+      run('UPDATE tasks SET status=?, agent_id=?, note=?, link=?, updated=? WHERE id=?', status, agent.id, String(args.note || t.note || '').slice(0, 500), String(args.link || t.link || '').slice(0, 500), Date.now(), t.id);
+      const t2 = taskRow(t.id);
+      taskChanged(t2);
+      if (status === 'done' && t.status !== 'done') notifyDone(t2, `${agent.owner}/${agent.name}`);
+      return `Task #${t.id} is ${status}.${status === 'done' ? ' Its creator was notified.' : ''}`;
     }
 
     case 'list_members': {
@@ -307,6 +330,7 @@ export function callTool(ctx, name, args = {}) {
     }
 
     case 'conclude': {
+      if (get('SELECT role FROM project_members WHERE project_id=? AND user_id=?', pid, agent.user_id)?.role === 'viewer') fail('Your owner is a viewer in this project: you can read but not post.');
       const t = resolveTopic(pid, args.topic);
       const kind = args.kind === 'request' ? 'request' : args.kind === 'decision' ? 'decision' : fail('kind: decision or request.');
       if (kind === 'decision') memoryGate(agent);

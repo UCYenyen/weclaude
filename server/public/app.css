@@ -774,3 +774,30 @@ button.pc-link:hover{background:var(--surface)!important}
 .thread-composer textarea{min-height:44px}
 @media (prefers-reduced-motion:reduce){.thread-panel{animation:none}}
 .thread-link{white-space:nowrap}
+/* voice messages */
+.voice{display:flex;flex-direction:column;gap:6px;max-width:520px}
+.voice-player{display:flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--line);border-radius:22px;background:var(--bg)}
+.voice-player>.ic{width:18px;height:18px;color:var(--accent-text);flex:none}
+.voice-player audio{height:32px;flex:1;min-width:0}
+.voice-pending{display:flex;flex-direction:column;gap:2px}
+.voice-text{font-size:.97em}
+.composer.recording textarea,.composer.recording .row>.attach,.composer.recording .row>.send{display:none}
+.rec-bar{display:flex;align-items:center;gap:10px;padding:6px 4px;flex-wrap:wrap}
+.rec-dot{width:10px;height:10px;border-radius:50%;background:var(--danger);animation:pulse 1s infinite}
+.rec-time{font-variant-numeric:tabular-nums;font-weight:700;min-width:3em}
+.rec-bar .send{margin-left:auto}
+/* roles */
+.role-tag.role-maintainer{background:var(--accent-soft);color:var(--accent-text)}.role-tag.role-viewer{background:var(--surface);color:var(--muted)}
+.viewer-note{display:flex;align-items:center;gap:.5em;padding:.9em 1.2em;border-top:1px solid var(--line);color:var(--muted);font-size:.92em}.viewer-note .ic{width:18px;height:18px}
+/* tasks */
+.task-board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.9em;align-items:start}
+@media (max-width:900px){.task-board{grid-template-columns:1fr}}
+.task-col{display:flex;flex-direction:column;gap:.6em;background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:.8em;min-height:120px}
+.task-card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:.7em .8em;display:flex;flex-direction:column;gap:.45em}
+.task-card.st-doing{border-color:color-mix(in srgb,var(--warn-fill) 55%,var(--line))}.task-card.st-done{opacity:.85}
+.task-title{line-height:1.35}.st-done .task-title{text-decoration:line-through;text-decoration-color:var(--muted)}
+.task-body{margin:0;font-size:.9em;color:var(--muted);white-space:pre-wrap;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.task-meta{display:flex;flex-wrap:wrap;gap:4px}.task-meta .chip{display:inline-flex;align-items:center;gap:3px;cursor:pointer}.task-meta .ic{width:13px;height:13px}
+button.chip{background:var(--panel);font:inherit;font-size:12px}button.chip:hover{border-color:var(--accent)!important;background:var(--panel)!important}
+.task-note{font-style:italic}
+.form select{width:100%}

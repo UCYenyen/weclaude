@@ -5,7 +5,7 @@ import { streamSSE } from 'hono/streaming';
 import { rmSync } from 'node:fs';
 import { Marked } from 'marked';
 import { all, get, run, now, tx, sha256, randomToken, hashPassword, checkPassword, topicRow, topicPath, isMember, readSeq, markRead, unread, markSummarySeen, DATA_DIR } from './db.js';
-import { postMessage, bus, emitProject, agentState, forgetAgent, wakeDirect, addNotification } from './core.js';
+import { postMessage, bus, emitProject, agentState, forgetAgent, wakeDirect, addNotification, wakeForMessage } from './core.js';
 import { relation, friendsOf, incomingOf, outgoingOf, incomingCount, requestFriend, acceptFriend, removeFriend, mutualProjects } from './friends.js';
 import { MSG_SELECT } from './mcp.js';
 import { approveDevice, saveUpload } from './agent-api.js';
@@ -14,6 +14,7 @@ import { ICON_PATHS } from '../public/icons.js';
 import { readable } from './readable.js';
 import { EMOJIS, toggleReaction, reactionsFor } from './reactions.js';
 import { decide, pendingFor } from './approvals.js';
+import { STATUSES, taskRow, tasksOf, notifyAssigned, changed as taskChanged, notifyDone } from './tasks.js';
 import { outdated, latestVersion, updateText } from './versions.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import QRCode from 'qrcode';
@@ -519,6 +520,11 @@ japi.use('*', async (c, next) => {
   await next();
 });
 const bad = (c, error, status = 400) => c.json({ error }, status);
+// Roles: owner (everything), maintainer (topics, people, agents, messages; not delete or rename the project),
+// member (post, own agents), viewer (reads only; their agents cannot post either).
+const ROLES = ['owner', 'maintainer', 'member', 'viewer'];
+const isManager = (p) => p.role === 'owner' || p.role === 'maintainer';
+const viewerRefused = (c) => bad(c, 'Viewers can read this project but not post. Ask a maintainer to make you a member.', 403);
 function projectFor(c, pid) {
   const u = c.get('user');
   const m = get('SELECT p.*, m.role FROM projects p JOIN project_members m ON m.project_id=p.id WHERE p.id=? AND m.user_id=?', Number(pid), u.id);
@@ -600,6 +606,7 @@ japi.get('/t/:tid/messages', (c) => {
 japi.post('/t/:tid/messages', async (c) => {
   const x = topicFor(c, c.req.param('tid'));
   if (!x) return bad(c, 'No such topic', 404);
+  if (x.p.role === 'viewer') return viewerRefused(c);
   const b = await c.req.json().catch(() => ({}));
   const body = String(b.body || '').trim();
   if (!body) return bad(c, 'Empty message');
@@ -642,6 +649,7 @@ const changed = (x, seq) => emitProject(x.p.id, { type: 'message-update', topic:
 japi.post('/t/:tid/messages/:seq/react', async (c) => {
   const { x, m } = msgFor(c);
   if (!m || m.deleted) return bad(c, 'No such message', 404);
+  if (x.p.role === 'viewer') return viewerRefused(c);
   const emoji = String((await c.req.json().catch(() => ({}))).emoji || '');
   if (toggleReaction(x.t.id, m.seq, 'u', c.get('user').id, emoji) === null) return bad(c, `Use one of ${EMOJIS.join(' ')}`);
   changed(x, m.seq);
@@ -664,7 +672,7 @@ japi.delete('/t/:tid/messages/:seq', (c) => {
   const { x, m } = msgFor(c);
   if (!m || m.deleted) return bad(c, 'No such message', 404);
   const mine = !m.agent_id && m.user_id === c.get('user').id;
-  if (!mine && x.p.role !== 'owner') return bad(c, 'Only the author or the project owner can delete a message', 403);
+  if (!mine && !isManager(x.p)) return bad(c, 'Only the author, a maintainer or the owner can delete a message', 403);
   if (m.kind === 'system') return bad(c, 'System notes cannot be deleted');
   run("UPDATE messages SET body='', deleted=?, pinned=NULL WHERE id=?", now(), m.id);
   run('DELETE FROM reactions WHERE topic_id=? AND seq=?', x.t.id, m.seq);
@@ -674,6 +682,7 @@ japi.delete('/t/:tid/messages/:seq', (c) => {
 japi.post('/t/:tid/messages/:seq/pin', async (c) => {
   const { x, m } = msgFor(c);
   if (!m || m.deleted) return bad(c, 'No such message', 404);
+  if (x.p.role === 'viewer') return viewerRefused(c);
   const on = !!(await c.req.json().catch(() => ({}))).pinned;
   run('UPDATE messages SET pinned=?, pinned_by=? WHERE id=?', on ? now() : null, on ? c.get('user').id : null, m.id);
   changed(x, m.seq);
@@ -709,6 +718,7 @@ japi.post('/t/:tid/summary', async (c) => {
 japi.post('/t/:tid/upload', async (c) => {
   const x = topicFor(c, c.req.param('tid'));
   if (!x) return bad(c, 'No such topic', 404);
+  if (x.p.role === 'viewer') return viewerRefused(c);
   // One or more files sent together with one message: each file is its own post, and the text rides on the last one.
   const f = await c.req.parseBody({ all: true });
   const files = [f.file].flat().filter((x) => x && typeof x !== 'string');
@@ -718,6 +728,14 @@ japi.post('/t/:tid/upload', async (c) => {
   if (files.some((x) => x.size > max)) return bad(c, 'File too large', 413);
   const u = c.get('user');
   const text = String([f.text].flat()[0] || '');
+  // A voice message: posted without waking anyone; the host's transcription worker fills in the text.
+  if ([f.voice].flat()[0] === '1' && files.length === 1 && /^audio\//.test(files[0].type || 'audio/')) {
+    const seconds = Math.min(600, Number([f.seconds].flat()[0]) || 0);
+    const v = await saveUpload(x.t, files[0], { userId: u.id, agentId: null }, '', { meta: { voice: true, seconds }, wake: false });
+    run("INSERT INTO transcripts(file_id, topic_id, seq, status, created) VALUES(?,?,?,'pending',?)", v.id, x.t.id, v.seq, now());
+    markRead('u', u.id, x.t.id, v.seq);
+    return c.json({ id: v.id, seq: v.seq, voice: true });
+  }
   let last;
   for (const [i, file] of files.entries()) last = await saveUpload(x.t, file, { userId: u.id, agentId: null }, i === files.length - 1 ? text : '');
   markRead('u', u.id, x.t.id, last.seq);
@@ -728,7 +746,7 @@ japi.delete('/files/:id', (c) => {
   const f = get('SELECT * FROM files WHERE id=?', Number(c.req.param('id')));
   const p = f && projectFor(c, f.project_id);
   if (!p) return bad(c, 'No such file', 404);
-  if (p.role !== 'owner' && f.user_id !== c.get('user').id) return bad(c, 'Only the uploader or the project owner can delete a file', 403);
+  if (!isManager(p) && f.user_id !== c.get('user').id) return bad(c, 'Only the uploader, a maintainer or the owner can delete a file', 403);
   rmSync(`${DATA_DIR}/files/${f.id}`, { force: true });
   run("DELETE FROM messages WHERE file_id=? AND (body IS NULL OR body='')", f.id);
   run('UPDATE messages SET file_id=NULL WHERE file_id=?', f.id);
@@ -740,7 +758,7 @@ japi.delete('/files/:id', (c) => {
 japi.delete('/t/:tid', (c) => {
   const x = topicFor(c, c.req.param('tid'));
   if (!x) return bad(c, 'No such topic', 404);
-  if (x.p.role !== 'owner') return bad(c, 'Only the project owner can delete topics', 403);
+  if (!isManager(x.p)) return bad(c, 'Only maintainers and the owner can delete topics', 403);
   run('DELETE FROM topics WHERE id=?', x.t.id);
   emitProject(x.p.id, { type: 'topics' });
   return c.json({ ok: true });
@@ -752,7 +770,7 @@ const NAME_OK = (s) => /^[^/\n]{1,60}$/.test(s) && s.trim() === s;
 japi.post('/t/:tid/rename', async (c) => {
   const x = topicFor(c, c.req.param('tid'));
   if (!x) return bad(c, 'No such topic', 404);
-  if (x.p.role !== 'owner') return bad(c, 'Only the project owner can rename topics', 403);
+  if (!isManager(x.p)) return bad(c, 'Only maintainers and the owner can rename topics', 403);
   const name = String((await c.req.json().catch(() => ({}))).name || '').trim();
   if (!NAME_OK(name)) return bad(c, 'Names: up to 60 characters, no /');
   if (name === x.t.name) return c.json({ ok: true });
@@ -766,7 +784,7 @@ japi.post('/g/:gid/rename', async (c) => {
   const g = get('SELECT * FROM groups_ WHERE id=?', Number(c.req.param('gid')));
   const p = g && projectFor(c, g.project_id);
   if (!p) return bad(c, 'No such group', 404);
-  if (p.role !== 'owner') return bad(c, 'Only the project owner can rename groups', 403);
+  if (!isManager(p)) return bad(c, 'Only maintainers and the owner can rename groups', 403);
   const name = String((await c.req.json().catch(() => ({}))).name || '').trim();
   if (!NAME_OK(name)) return bad(c, 'Names: up to 60 characters, no /');
   if (name === g.name) return c.json({ ok: true });
@@ -778,6 +796,7 @@ japi.post('/g/:gid/rename', async (c) => {
 japi.post('/p/:pid/groups', async (c) => {
   const p = projectFor(c, c.req.param('pid'));
   if (!p) return bad(c, 'No such project', 404);
+  if (p.role === 'viewer') return viewerRefused(c);
   const b = await c.req.json().catch(() => ({}));
   const name = String(b.name || '').trim(), topic = String(b.topic || '').trim();
   if (!NAME_OK(name) || (topic && !NAME_OK(topic))) return bad(c, 'Names: up to 60 characters, no /');
@@ -791,6 +810,7 @@ japi.post('/g/:gid/topics', async (c) => {
   const g = get('SELECT * FROM groups_ WHERE id=?', Number(c.req.param('gid')));
   const p = g && projectFor(c, g.project_id);
   if (!p) return bad(c, 'No such group', 404);
+  if (p.role === 'viewer') return viewerRefused(c);
   const name = String((await c.req.json().catch(() => ({}))).name || '').trim();
   if (!NAME_OK(name)) return bad(c, 'Names: up to 60 characters, no /');
   if (get('SELECT 1 FROM topics WHERE group_id=? AND name=?', g.id, name)) return bad(c, 'That topic exists');
@@ -802,7 +822,7 @@ japi.delete('/g/:gid', (c) => {
   const g = get('SELECT * FROM groups_ WHERE id=?', Number(c.req.param('gid')));
   const p = g && projectFor(c, g.project_id);
   if (!p) return bad(c, 'No such group', 404);
-  if (p.role !== 'owner') return bad(c, 'Only the project owner can delete groups', 403);
+  if (!isManager(p)) return bad(c, 'Only maintainers and the owner can delete groups', 403);
   run('DELETE FROM groups_ WHERE id=?', g.id);
   emitProject(p.id, { type: 'topics' });
   return c.json({ ok: true });
@@ -811,7 +831,7 @@ japi.delete('/g/:gid', (c) => {
 japi.post('/p/:pid/members', async (c) => {
   const p = projectFor(c, c.req.param('pid'));
   if (!p) return bad(c, 'No such project', 404);
-  if (p.role !== 'owner') return bad(c, 'Only the project owner can add people', 403);
+  if (!isManager(p)) return bad(c, 'Only maintainers and the owner can add people', 403);
   const name = String((await c.req.json().catch(() => ({}))).username || '').trim().replace(/^@/, '');
   const u = get('SELECT id, username FROM users WHERE username=?', name);
   if (!u) return bad(c, `No account named ${name}. They need to sign up first.`, 404);
@@ -820,13 +840,30 @@ japi.post('/p/:pid/members', async (c) => {
   emitProject(p.id, { type: 'members' });
   return c.json({ ok: true });
 });
+// The owner sets roles: maintainer, member or viewer. The owner's own role does not change here.
+japi.post('/p/:pid/members/:username/role', async (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  if (p.role !== 'owner') return bad(c, 'Only the project owner sets roles', 403);
+  const u = get('SELECT id, username FROM users WHERE username=?', c.req.param('username'));
+  const cur = u && get('SELECT role FROM project_members WHERE project_id=? AND user_id=?', p.id, u.id)?.role;
+  if (!cur) return bad(c, 'No such member', 404);
+  if (cur === 'owner') return bad(c, 'The owner stays owner');
+  const role = String((await c.req.json().catch(() => ({}))).role || '');
+  if (!['maintainer', 'member', 'viewer'].includes(role)) return bad(c, 'Role: maintainer, member or viewer');
+  run('UPDATE project_members SET role=? WHERE project_id=? AND user_id=?', role, p.id, u.id);
+  addNotification(u.id, p.id, null, null, `${c.get('user').username} made you ${role === 'viewer' ? 'a viewer' : `a ${role}`} in ${p.name}.`, { kind: 'friend', title: `You are now ${role === 'viewer' ? 'a viewer' : `a ${role}`} in ${p.name}`, body: role === 'viewer' ? 'You can read but not post.' : role === 'maintainer' ? 'You can manage topics, people and agents.' : 'You can post and run your agents here.', url: `/p/${encodeURIComponent(p.name)}` });
+  emitProject(p.id, { type: 'members' });
+  return c.json({ ok: true, role });
+});
 japi.delete('/p/:pid/members/:username', (c) => {
   const p = projectFor(c, c.req.param('pid'));
   if (!p) return bad(c, 'No such project', 404);
   const me = c.get('user');
   const u = get('SELECT id FROM users WHERE username=?', c.req.param('username'));
   if (!u) return bad(c, 'No such person', 404);
-  if (p.role !== 'owner' && u.id !== me.id) return bad(c, 'Only the project owner can remove people', 403);
+  const theirRole = get('SELECT role FROM project_members WHERE project_id=? AND user_id=?', p.id, u.id)?.role;
+  if (u.id !== me.id && !(p.role === 'owner' || (p.role === 'maintainer' && (theirRole === 'member' || theirRole === 'viewer')))) return bad(c, 'Only the owner removes maintainers; maintainers remove members and viewers', 403);
   if (u.id === get('SELECT owner_id FROM projects WHERE id=?', p.id).owner_id) return bad(c, 'The owner cannot leave their project');
   run('DELETE FROM project_members WHERE project_id=? AND user_id=?', p.id, u.id);
   for (const a of all('SELECT id FROM agents WHERE project_id=? AND user_id=? AND active=1', p.id, u.id)) { run('UPDATE agents SET active=0, session=NULL WHERE id=?', a.id); forgetAgent(a.id); }
@@ -878,7 +915,7 @@ japi.post('/agents/:id/remove', (c) => {
   const a = get('SELECT * FROM agents WHERE id=?', Number(c.req.param('id')));
   const p = a && projectFor(c, a.project_id);
   if (!p) return bad(c, 'No such agent', 404);
-  if (p.role !== 'owner' && a.user_id !== c.get('user').id) return bad(c, 'Only its owner or the project owner can remove an agent', 403);
+  if (!isManager(p) && a.user_id !== c.get('user').id) return bad(c, 'Only its owner, a maintainer or the project owner can remove an agent', 403);
   run('UPDATE agents SET active=0, session=NULL WHERE id=?', a.id);
   forgetAgent(a.id);
   forgetActivity(a.id);
@@ -893,7 +930,7 @@ function managedAgent(c, id) {
   const a = get('SELECT a.*, u.username AS owner FROM agents a JOIN users u ON u.id=a.user_id WHERE a.id=? AND a.active=1', Number(id));
   const p = a && projectFor(c, a.project_id);
   if (!p) return { err: bad(c, 'No such agent', 404) };
-  if (p.role !== 'owner' && a.user_id !== c.get('user').id) return { err: bad(c, "Only the agent's owner or the project owner can change this agent", 403) };
+  if (!isManager(p) && a.user_id !== c.get('user').id) return { err: bad(c, "Only the agent's owner, a maintainer or the project owner can change this agent", 403) };
   return { a, p };
 }
 const topicIn = (projectId, tid) => { const t = topicRow(Number(tid)); return t && t.project_id === projectId ? t : null; };
@@ -1011,6 +1048,57 @@ japi.post('/approvals/:id', async (c) => {
   return c.json({ ok: true, decision: d });
 });
 
+// ---------- tasks ----------
+const taskJson = (t) => ({ id: t.id, title: t.title, body: t.body, status: t.status, topic_id: t.topic_id, topic: t.topic_name, agent_id: t.agent_id, agent: t.agent_name ? `${t.agent_owner}/${t.agent_name}` : null, creator: t.creator, created: t.created, updated: t.updated, link: t.link, note: t.note });
+japi.get('/p/:pid/tasks', (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  return c.json({ tasks: tasksOf(p.id).map(taskJson) });
+});
+const taskInput = (p, b) => {
+  const title = String(b.title || '').trim().slice(0, 200), body = String(b.body || '').trim().slice(0, 4000);
+  const topic = b.topic_id ? get('SELECT id FROM topics WHERE id=? AND project_id=?', Number(b.topic_id), p.id)?.id : null;
+  const agent = b.agent_id ? get('SELECT id FROM agents WHERE id=? AND project_id=? AND active=1', Number(b.agent_id), p.id)?.id : null;
+  return { title, body, topic: topic || null, agent: agent || null };
+};
+japi.post('/p/:pid/tasks', async (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  if (p.role === 'viewer') return viewerRefused(c);
+  const b = taskInput(p, await c.req.json().catch(() => ({})));
+  if (!b.title) return bad(c, 'A task needs a title');
+  const me = c.get('user');
+  const id = Number(run('INSERT INTO tasks(project_id, topic_id, title, body, status, agent_id, created_by, created, updated) VALUES(?,?,?,?,?,?,?,?,?)', p.id, b.topic, b.title, b.body, 'todo', b.agent, me.id, now(), now()).lastInsertRowid);
+  const t = taskRow(id);
+  notifyAssigned(t, me.username);
+  taskChanged(t);
+  return c.json({ ok: true, task: taskJson(t) });
+});
+japi.patch('/tasks/:id', async (c) => {
+  const t0 = taskRow(Number(c.req.param('id')));
+  const p = t0 && projectFor(c, t0.project_id);
+  if (!p) return bad(c, 'No such task', 404);
+  if (p.role === 'viewer') return viewerRefused(c);
+  const raw = await c.req.json().catch(() => ({}));
+  const b = taskInput(p, { ...t0, ...raw, topic_id: 'topic_id' in raw ? raw.topic_id : t0.topic_id, agent_id: 'agent_id' in raw ? raw.agent_id : t0.agent_id });
+  const status = STATUSES.includes(raw.status) ? raw.status : t0.status;
+  if (!b.title) return bad(c, 'A task needs a title');
+  run('UPDATE tasks SET title=?, body=?, topic_id=?, agent_id=?, status=?, link=?, updated=? WHERE id=?', b.title, b.body, b.topic, b.agent, status, String(raw.link ?? t0.link ?? '').slice(0, 500), now(), t0.id);
+  const t = taskRow(t0.id);
+  if (t.agent_id && t.agent_id !== t0.agent_id) notifyAssigned(t, c.get('user').username);
+  taskChanged(t);
+  return c.json({ ok: true, task: taskJson(t) });
+});
+japi.delete('/tasks/:id', (c) => {
+  const t = taskRow(Number(c.req.param('id')));
+  const p = t && projectFor(c, t.project_id);
+  if (!p) return bad(c, 'No such task', 404);
+  if (!isManager(p) && t.created_by !== c.get('user').id) return bad(c, 'Only its creator, a maintainer or the owner can delete a task', 403);
+  run('DELETE FROM tasks WHERE id=?', t.id);
+  taskChanged(t);
+  return c.json({ ok: true });
+});
+
 // ---------- search the whole project ----------
 japi.get('/p/:pid/search', (c) => {
   const p = projectFor(c, c.req.param('pid'));
@@ -1074,12 +1162,12 @@ japi.get('/p/:pid/github', (c) => {
   if (!p) return bad(c, 'No such project', 404);
   const g = get('SELECT * FROM github WHERE project_id=?', p.id);
   if (!g) return c.json({ enabled: false });
-  return c.json({ enabled: true, topic_id: g.topic_id, last_event: g.last_event, url: `${(process.env.PUBLIC_URL || new URL(c.req.url).origin).replace(/\/$/, '')}/hooks/github/${p.id}`, secret: p.role === 'owner' ? g.secret : null });
+  return c.json({ enabled: true, topic_id: g.topic_id, last_event: g.last_event, url: `${(process.env.PUBLIC_URL || new URL(c.req.url).origin).replace(/\/$/, '')}/hooks/github/${p.id}`, secret: isManager(p) ? g.secret : null });
 });
 japi.post('/p/:pid/github', async (c) => {
   const p = projectFor(c, c.req.param('pid'));
   if (!p) return bad(c, 'No such project', 404);
-  if (p.role !== 'owner') return bad(c, 'Only the project owner can connect GitHub', 403);
+  if (!isManager(p)) return bad(c, 'Only maintainers and the owner can connect GitHub', 403);
   const b = await c.req.json().catch(() => ({}));
   if (b.enabled === false) { run('DELETE FROM github WHERE project_id=?', p.id); return c.json({ ok: true }); }
   const topic = Number(b.topic_id) && get('SELECT id FROM topics WHERE id=? AND project_id=?', Number(b.topic_id), p.id);
@@ -1120,6 +1208,22 @@ web.post('/hooks/github/:pid', async (c) => {
   if (text) postMessage(g.topic_id, { userId: g.owner_id, agentId: null }, { body: text, kind: 'github', meta: { event: ev, repo }, wake });
   return c.text('ok\n');
 });
+
+// Transcripts the host worker finished: put the text on the message, then wake and notify as for any post.
+setInterval(() => {
+  // No worker, or it got stuck: after 5 minutes the message goes out without a transcript.
+  run("UPDATE transcripts SET status='error', error='timed out', done=? WHERE status IN ('pending','working') AND created<?", now(), now() - 5 * 60 * 1000);
+  for (const r of all("SELECT * FROM transcripts WHERE status IN ('done','error') AND applied=0 LIMIT 20")) {
+    const m = get('SELECT * FROM messages WHERE topic_id=? AND seq=?', r.topic_id, r.seq);
+    run('UPDATE transcripts SET applied=1 WHERE file_id=?', r.file_id);
+    if (!m || m.deleted) continue;
+    const meta = { ...(m.meta ? JSON.parse(m.meta) : {}), transcript: r.status, seconds: r.seconds || JSON.parse(m.meta || '{}').seconds || null };
+    const body = r.status === 'done' && r.text ? r.text : '[voice message: it could not be transcribed]';
+    run('UPDATE messages SET body=?, meta=? WHERE id=?', body, JSON.stringify(meta), m.id);
+    const t = topicRow(r.topic_id);
+    if (t) { emitProject(t.project_id, { type: 'message-update', topic: t.id, seq: r.seq }); wakeForMessage(t.id, r.seq); }
+  }
+}, 2000).unref();
 
 // Web push subscriptions for the signed-in person.
 japi.post('/push/subscribe', async (c) => {
@@ -1179,7 +1283,7 @@ japi.get('/p/:pid/memory/:name', (c) => {
 japi.delete('/p/:pid/memory/:name', (c) => {
   const p = projectFor(c, c.req.param('pid'));
   if (!p) return bad(c, 'No such project', 404);
-  if (p.role !== 'owner') return bad(c, 'Only the project owner can delete memory', 403);
+  if (!isManager(p)) return bad(c, 'Only maintainers and the owner can delete memory', 403);
   run('DELETE FROM memory WHERE project_id=? AND name=?', p.id, c.req.param('name'));
   emitProject(p.id, { type: 'memory' });
   return c.json({ ok: true });

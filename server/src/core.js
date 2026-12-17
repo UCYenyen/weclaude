@@ -99,6 +99,23 @@ export function postMessage(topicId, author, { body = '', to = [], replyTo = nul
 }
 
 // push: {kind, title, body, tag} also sends a web push to the person's devices, as their settings allow.
+// Wakes and notifies for a message after the fact: a voice message once its transcript is in.
+export function wakeForMessage(topicId, seq) {
+  const t = topicRow(topicId);
+  const m = get('SELECT * FROM messages WHERE topic_id=? AND seq=?', topicId, seq);
+  if (!t || !m) return;
+  const mentions = resolveMentions(t.project_id, m.body, []);
+  for (const u of mentions.users) run('INSERT OR IGNORE INTO mentions VALUES(?,?,?,?)', topicId, seq, 'u', u);
+  for (const a of mentions.agents) run('INSERT OR IGNORE INTO mentions VALUES(?,?,?,?)', topicId, seq, 'a', a);
+  const author = username(m.user_id);
+  for (const u of mentions.users) if (u !== m.user_id) addNotification(u, t.project_id, topicId, seq, `${author} mentioned you in ${topicPath(t)}: ${m.body}`, { kind: 'mention', title: `${author} mentioned you in #${t.name}`, body: plain(m.body), tag: `t${topicId}` });
+  const recipients = new Map();
+  for (const r of all('SELECT at.agent_id FROM agent_topics at JOIN agents a ON a.id=at.agent_id WHERE at.topic_id=? AND a.active=1', topicId)) recipients.set(r.agent_id, false);
+  for (const a of mentions.agents) recipients.set(a, true);
+  if (m.agent_id) recipients.delete(m.agent_id);
+  queueWakes(topicId, recipients);
+}
+
 export function addNotification(userId, projectId, topicId, seq, text, push = null) {
   const link = push?.url || null;
   const id = run('INSERT INTO notifications(user_id, project_id, topic_id, seq, text, created, link) VALUES(?,?,?,?,?,?,?)', userId, projectId, topicId, seq, String(text).slice(0, 500), now(), link).lastInsertRowid;
