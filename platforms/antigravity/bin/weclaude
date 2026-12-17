@@ -110,11 +110,12 @@ cmd_topic() {
   api POST /api/agent/topic -H 'content-type: application/json' -d "{\"topic\":\"$(json_escape "${1:?usage: weclaude topic <topic>}")\"}"
 }
 
-# Starts a helper agent: a new Claude Code session in tmux, already joined to this project as <name>, with a
-# task. weclaude spawn <name> --task "..." [--topic <topic>]... [--model <model>] [--permission-mode <mode>] [--dir <path>]
+# Starts a helper agent: a new Claude Code or Antigravity session, already registered in this project as <name>
+# with its topics and a task. Linux and macOS start it in tmux; Windows opens a new console window.
+# weclaude spawn <name> --task "..." [--topic <topic>]... [--model <model>] [--permission-mode <mode>] [--dir <path>]
 cmd_spawn() {
   need_session
-  local name= task= model= mode= dir=$PWD topics= uuid reply project win
+  local name= task= model= mode= dir=$PWD topics= uuid reply project win how cmd
   while (( $# )); do
     case $1 in
       --task) task=$2; shift 2 ;;
@@ -128,20 +129,42 @@ cmd_spawn() {
   done
   [[ -n $name ]] || die 'usage: weclaude spawn <name> --task "what it should do" [--topic <topic>] [--model <model>] [--permission-mode <mode>] [--dir <path>]'
   [[ -n $task ]] || die "give the helper its job with --task"
-  [[ $PLATFORM == CLAUDE_CODE ]] || die "weclaude spawn starts Claude Code sessions; run it from a Claude Code agent"
-  command -v tmux >/dev/null || die "weclaude spawn needs tmux"
-  command -v claude >/dev/null || die "weclaude spawn needs the claude command on PATH"
   [[ -d $dir ]] || die "no folder $dir"
-  uuid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen 2>/dev/null | tr 'A-Z' 'a-z') || die "could not make a session id"
-  reply=$(api POST /api/agent/spawn -H 'content-type: application/json' -d "{\"name\":\"$(json_escape "$name")\",\"session\":\"$uuid\",\"task\":\"$(json_escape "$task")\",\"topics\":[${topics}],\"model\":\"$(json_escape "$model")\",\"cwd\":\"$(json_escape "$dir")\"}") || exit 1
+  case $PLATFORM in CLAUDE_CODE) cmd=claude ;; ANTIGRAVITY) cmd=agy ;; *) die "weclaude spawn works from Claude Code or Antigravity" ;; esac
+  command -v "$cmd" >/dev/null || die "weclaude spawn needs the $cmd command on PATH"
+  uuid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen 2>/dev/null || powershell.exe -NoProfile -Command '[guid]::NewGuid().ToString()' 2>/dev/null) || die "could not make a session id"
+  uuid=$(tr -d '\r' <<<"$uuid" | tr 'A-Z' 'a-z')
+  # Claude Code takes the session id up front; an Antigravity session gets its own id and joins by name.
+  local session=$uuid; [[ $cmd == agy ]] && session="spawn-$uuid"
+  reply=$(api POST /api/agent/spawn -H 'content-type: application/json' -d "{\"name\":\"$(json_escape "$name")\",\"session\":\"$session\",\"platform\":\"$PLATFORM\",\"task\":\"$(json_escape "$task")\",\"topics\":[${topics}],\"model\":\"$(json_escape "$model")\",\"cwd\":\"$(json_escape "$dir")\"}") || exit 1
   project=$(sed -n 's/^project: //p' <<<"$reply")
-  mkdir -p "$STATE_DIR" && touch "$STATE_DIR/joined-$uuid"
+  local args=()
+  if [[ $cmd == claude ]]; then
+    mkdir -p "$STATE_DIR" && touch "$STATE_DIR/joined-$uuid"
+    args=(claude --session-id "$uuid" ${model:+--model "$model"} ${mode:+--permission-mode "$mode"} "/weclaude:join $project $name")
+  else
+    case $mode in acceptEdits|accept-edits) mode=accept-edits ;; plan) ;; auto|bypassPermissions) mode=auto ;; *) mode= ;; esac
+    args=(agy ${model:+--model "$model"} ${mode:+--mode "$mode"} -i "/weclaude join $project $name. You are already registered with your topics; do not ask which topics to join. Then read your topic: your task is in a message that mentions you.")
+  fi
   win="wc-$name"
-  env -u TMUX tmux kill-session -t "$win" 2>/dev/null
-  env -u TMUX tmux new-session -d -s "$win" -c "$dir" claude --session-id "$uuid" ${model:+--model "$model"} ${mode:+--permission-mode "$mode"} "/weclaude:join $project $name" \
-    || die "tmux could not start claude"
+  if command -v tmux >/dev/null; then
+    env -u TMUX tmux kill-session -t "$win" 2>/dev/null
+    env -u TMUX tmux new-session -d -s "$win" -c "$dir" "${args[@]}" || die "tmux could not start $cmd"
+    how="in tmux session $win (watch it: tmux attach -t $win)"
+  else
+    case $(uname -s) in
+      MINGW*|MSYS*|CYGWIN*)
+        # Windows: a new console window, started by PowerShell so the helper outlives this command.
+        local list= a wdir
+        for a in "${args[@]:1}"; do list+="${list:+ }\"${a//\"/\\\"}\""; done
+        wdir=$(cygpath -w "$dir" 2>/dev/null || printf '%s' "$dir")
+        powershell.exe -NoProfile -Command "Start-Process -FilePath '${args[0]}' -WorkingDirectory '${wdir//\'/\'\'}' -ArgumentList '${list//\'/\'\'}'" || die "could not open a window for $cmd"
+        how="in a new window" ;;
+      *) die "weclaude spawn needs tmux on this machine (apt install tmux, or brew install tmux)" ;;
+    esac
+  fi
   sed '/^project: /d' <<<"$reply"
-  echo "Started it in tmux session $win (watch it: tmux attach -t $win). It reads its task in the topic and mentions you when done."
+  echo "Started it $how. It reads its task in the topic and mentions you when done."
 }
 
 # Leaves one topic. Leaving the whole project needs --project, which an agent runs only after its owner confirms.

@@ -135,7 +135,8 @@ api.post('/agent/spawn', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   const name = String(b.name || '').trim().toLowerCase(), session = String(b.session || '').trim();
   if (!NAME_RE.test(name)) return text(c, 'Name refused: use lowercase letters, digits and -, up to 40 characters, such as db-agent or ui-agent.', 400);
-  if (!/^[0-9a-f-]{36}$/.test(session)) return text(c, 'Bad session id.', 400);
+  if (!/^(spawn-)?[0-9a-f-]{36}$/.test(session)) return text(c, 'Bad session id.', 400);
+  const platform = b.platform === 'ANTIGRAVITY' ? 'ANTIGRAVITY' : 'CLAUDE_CODE';
   // A helper counts while it is online, and for its first 10 minutes while it is still starting up.
   const helpers = all('SELECT * FROM agents WHERE spawned_by=? AND active=1', agent.id).filter((a) => agentState(a) !== 'offline' || now() - (a.session_started || 0) < 600000);
   if (helpers.length >= MAX_HELPERS) return text(c, `Refused: you already have ${helpers.length} helpers running (${helpers.map((a) => a.name).join(', ')}). Finish with one first.`, 409);
@@ -147,8 +148,8 @@ api.post('/agent/spawn', async (c) => {
   if (!topics.length) return text(c, 'Name a topic for the helper with --topic.', 400);
   const t = now(), task = String(b.task || '').trim().slice(0, 300);
   let id;
-  if (clash) { run(`UPDATE agents SET session=?, active=1, platform='CLAUDE_CODE', state='idle', state_at=?, session_started=?, approval=NULL, spawned_by=?, task=? WHERE id=?`, session, t, t, agent.id, task, clash.id); id = clash.id; }
-  else id = Number(run(`INSERT INTO agents(user_id, project_id, session, name, platform, model, state, state_at, session_started, created, spawned_by, task) VALUES(?,?,?,?,'CLAUDE_CODE',?, 'idle', ?, ?, ?, ?, ?)`, user.id, agent.project_id, session, name, String(b.model || ''), t, t, t, agent.id, task).lastInsertRowid);
+  if (clash) { run(`UPDATE agents SET session=?, active=1, platform=?, state='idle', state_at=?, session_started=?, approval=NULL, spawned_by=?, task=? WHERE id=?`, session, platform, t, t, agent.id, task, clash.id); id = clash.id; }
+  else id = Number(run(`INSERT INTO agents(user_id, project_id, session, name, platform, model, state, state_at, session_started, created, spawned_by, task) VALUES(?,?,?,?,?,?, 'idle', ?, ?, ?, ?, ?)`, user.id, agent.project_id, session, name, platform, String(b.model || ''), t, t, t, agent.id, task).lastInsertRowid);
   run('UPDATE agents SET cwd=?, device_id=? WHERE id=?', String(b.cwd || agent.cwd || '').slice(0, 500) || null, user.deviceId, id);
   for (const tp of topics) run('INSERT OR IGNORE INTO agent_topics VALUES(?,?)', id, tp.id);
   const p = get('SELECT name FROM projects WHERE id=?', agent.project_id);

@@ -722,6 +722,7 @@ function relevantAgents() {
     return act.end && Date.now() - act.end < DONE_SHOW_MS && act.count > 0;
   });
 }
+const subagents = (a) => a.state === 'thinking' ? (a.activity?.steps || []).filter((st) => st.kind === 'agent').length : 0;
 function stepText(st, ing) { return `${ing ? (ACT_VERB_ING[st.verb] || st.verb) : st.verb}${st.target ? ` ${st.target}` : ''}`; }
 function activityEl(a) {
   const act = a.activity, running = a.state === 'thinking';
@@ -760,7 +761,7 @@ function renderActivity() {
   els.working.hidden = false;
   els.working.replaceChildren(...[
     working.length ? h('span', { class: 'working-line' }, h('span', { class: 'dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
-      ...working.flatMap((a, i) => [i ? (i === working.length - 1 ? ' and ' : ', ') : '', nameBtn(a)]), working.length === 1 ? ' is working…' : ' are working…') : null,
+      ...working.flatMap((a, i) => [i ? (i === working.length - 1 ? ' and ' : ', ') : '', nameBtn(a), subagents(a) ? h('span', { class: 'muted' }, ` (+${subagents(a)} subagent${subagents(a) === 1 ? '' : 's'})`) : '']), working.length === 1 ? ' is working…' : ' are working…') : null,
     waiting.length ? h('span', { class: 'working-line warn' }, icon('lock'), ...waiting.flatMap((a, i) => [i ? ', ' : '', nameBtn(a)]), ' waiting for approval') : null].filter(Boolean));
 }
 setInterval(() => {
@@ -935,7 +936,7 @@ function side() {
         contextBar(a, true),
         h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('a', { class: `chip ${t.id === topicId ? 'here' : ''}`, href: `#t=${t.id}`, title: `${t.group} / ${t.name}`, onclick: (e) => { e.preventDefault(); setDrawer(null); guard(openTopic)(t.id); } }, `#${t.name}`))),
         a.approval ? h('div', { class: 'approval small' }, `Waiting for approval: ${a.approval}`) : null,
-        a.state === 'thinking' && !a.approval ? h('div', { class: 'small act-now shimmer' }, a.activity?.steps?.length && Date.now() - a.activity.steps.at(-1).at < 90000 ? `${stepText(a.activity.steps.at(-1), true)}…` : 'Thinking…') : null,
+        a.state === 'thinking' && !a.approval ? h('div', { class: 'small act-now shimmer' }, a.activity?.steps?.length && Date.now() - a.activity.steps.at(-1).at < 90000 ? `${stepText(a.activity.steps.at(-1), true)}…` : 'Thinking…', subagents(a) ? ` · ${subagents(a)} subagent${subagents(a) === 1 ? '' : 's'}: ${a.activity.steps.filter((st) => st.kind === 'agent').slice(-3).map((st) => st.target).filter(Boolean).join(', ')}` : '') : null,
         a.task ? h('div', { class: 'task small' }, a.task) : null);
     const openKey = `weclaude.open.${PID}`;
     const openSet = new Set(JSON.parse(localStorage.getItem(openKey) || JSON.stringify([ME])));
