@@ -827,3 +827,14 @@ button.chip{background:var(--panel);font:inherit;font-size:12px}button.chip:hove
 /* safeguard */
 .approval-box.danger{border-color:var(--danger);background:color-mix(in srgb,var(--danger) 8%,var(--panel))}.approval-box.danger .ap-head .ic{color:var(--danger)}
 .guard-row .ic{width:22px;height:22px;color:var(--warn);flex:none}.guard-detail{margin:.3em 0 0;font-size:12px;max-height:120px;overflow:auto;white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--line);padding:.4em .6em;border-radius:8px}
+/* New project on phones: part of the page, not a fixed sheet. A fixed bottom sheet with a text field let
+   iOS Safari shift the tap targets away from what was drawn after the keyboard moved the page, so taps
+   toggled the wrong friend and "Create project" hit a checkbox. */
+@media (max-width:600px){
+  .pg-head{flex-wrap:wrap}
+  .pg-disclose[open]{flex-basis:100%}
+  .pg-disclose[open] summary{margin-left:auto;display:flex;width:fit-content}
+  .pg-pop{position:static;width:auto;margin-top:.8em;box-shadow:none;bottom:auto;left:auto;right:auto}
+  .pg-invite{max-height:none;overflow:visible}
+  .pg-check.slim{min-height:48px}
+}

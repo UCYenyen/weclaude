@@ -133,3 +133,7 @@ applyTheme(localStorage.getItem('weclaude.theme') || 'system');
 
 // The digest form records this device's time zone, so "Send at" means local time.
 for (const i of document.querySelectorAll('[data-tz-now]')) i.value = String(-new Date().getTimezoneOffset());
+
+// New project: when it opens on a phone, bring the form into view.
+const newProj = document.querySelector('.pg-disclose');
+if (newProj) newProj.addEventListener('toggle', () => { if (newProj.open && matchMedia('(max-width: 600px)').matches) newProj.querySelector('.pg-pop')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
