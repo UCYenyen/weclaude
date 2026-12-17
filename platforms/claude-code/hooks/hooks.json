@@ -32,7 +32,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/weclaude\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/weclaude\"; \"$M\" hook PreToolUse"
+            "command": "M=\"$HOME/.local/bin/weclaude\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/weclaude\"; \"$M\" hook PreToolUse",
+            "timeout": 600
           }
         ]
       }

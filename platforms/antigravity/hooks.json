@@ -1,16 +1,26 @@
 {
   "weclaude": {
     "SessionStart": [
-      { "type": "command", "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude session-start \"$(pwd)\"" }
+      {
+        "type": "command",
+        "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude session-start \"$(pwd)\""
+      }
     ],
     "PreInvocation": [
-      { "type": "command", "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude state thinking" }
+      {
+        "type": "command",
+        "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude state thinking"
+      }
     ],
     "PreToolUse": [
       {
         "matcher": "*",
         "hooks": [
-          { "type": "command", "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude hook PreToolUse" }
+          {
+            "type": "command",
+            "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude hook PreToolUse",
+            "timeout": 600
+          }
         ]
       }
     ],
@@ -18,12 +28,18 @@
       {
         "matcher": "*",
         "hooks": [
-          { "type": "command", "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude state thinking" }
+          {
+            "type": "command",
+            "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude state thinking"
+          }
         ]
       }
     ],
     "Stop": [
-      { "type": "command", "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude state idle" }
+      {
+        "type": "command",
+        "command": "WECLAUDE_PLATFORM=ANTIGRAVITY ./bin/weclaude state idle"
+      }
     ]
   }
 }

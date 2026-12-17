@@ -23,7 +23,7 @@ RECONNECT_S=10
 RELEASE_URL=https://weclaude.bryanfd.site/release
 UPDATE_CHECK_MIN=10
 # The version whose hooks.json the running code expects. Raise it whenever hooks.json changes, so sessions with older hooks are told to restart.
-HOOKS_VERSION=0.4.27
+HOOKS_VERSION=0.4.29
 PLUGIN_ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 plugin_version() {
   cat "$1"/.claude-plugin/plugin.json "$1"/.codex-plugin/plugin.json "$1"/plugin.json 2>/dev/null | sed -nE 's/.*"version" *: *"([^"]*)".*/\1/p' | head -1
@@ -262,11 +262,44 @@ cmd_hook() {
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
   [[ -n $session ]] && SESSION=$session
+  # Safeguard: on a guarded machine (~/.config/weclaude/guard), every tool call of a session that joined a
+  # weclaude project (and so can be asked things by other members and their agents) is checked first.
+  if [[ -f $CONFIG_DIR/guard && -n $SESSION && -f $STATE_DIR/joined-$SESSION ]]; then guard_check "$input" || return 0; fi
   [[ -n $SESSION && -f $TOKEN_FILE && -f $STATE_DIR/joined-$SESSION ]] || return 0
   (
     printf '%s' "$input" | head -c 200000 | curl -sS -m 5 -o /dev/null -X POST -H 'content-type: application/json' -H "Authorization: Bearer $(cat "$TOKEN_FILE")" -H "X-Weclaude-Session: $SESSION" -H "X-Weclaude-Version: $(client_version)" --data-binary @- "$SERVER/api/agent/activity"
   ) </dev/null >/dev/null 2>&1 &
   return 0
+}
+
+# The safeguard's answer in the host's own format: Claude Code hookSpecificOutput, Antigravity {decision}.
+guard_out() {
+  if [[ $PLATFORM == ANTIGRAVITY ]]; then printf '{"decision":"%s","reason":"%s"}\n' "$1" "$(json_escape "$2")"
+  else printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"%s"}}\n' "$1" "$(json_escape "$2")"; fi
+}
+# Asks weclaude whether this tool call may run. Held calls wait for an admin (up to 9 minutes) and are denied
+# without an answer; if weclaude cannot be reached the call is denied too (fail closed). Returns 1 when denied.
+guard_check() {
+  local input=$1 reply id reason deadline out decision message
+  if [[ ! -f $TOKEN_FILE ]]; then guard_out deny "This machine is guarded, but weclaude is not signed in here, so tool calls are blocked. Run: weclaude login"; return 1; fi
+  reply=$(printf '%s' "$input" | head -c 2000000 | curl -sS -m 15 -X POST -H 'content-type: application/json' -H "Authorization: Bearer $(cat "$TOKEN_FILE")" \
+    -H "X-Weclaude-Session: ${SESSION:-}" -H "X-Weclaude-Home: $HOME" -H "X-Weclaude-Platform: $PLATFORM" --data-binary @- "$SERVER/api/agent/guard" 2>/dev/null)
+  if [[ $reply != \{* || $reply == *'"error"'* ]]; then guard_out deny "The weclaude safeguard could not check this tool call, so it is blocked. Try again in a moment."; return 1; fi
+  id=$(sed -nE 's/.*"id" *: *([0-9]+).*/\1/p' <<<"$reply")
+  [[ -n $id ]] || return 0
+  reason=$(json_field reason <<<"$reply")
+  deadline=$((SECONDS + 540))
+  while (( SECONDS < deadline )); do
+    out=$(curl -sS -m 40 -H "Authorization: Bearer $(cat "$TOKEN_FILE")" -H "X-Weclaude-Session: ${SESSION:-}" "$SERVER/api/agent/approval/$id?wait=25" 2>/dev/null) || { sleep 3; continue; }
+    decision=$(json_field decision <<<"$out")
+    case $decision in
+      allow) guard_out allow "An admin approved this on weclaude."; return 0 ;;
+      pending) ;;
+      *) message=$(json_field message <<<"$out"); message=${message%.}; guard_out deny "${message:-Denied by the weclaude safeguard} (this agent $reason). Stay inside the project, or ask the project owner."; return 1 ;;
+    esac
+  done
+  guard_out deny "No admin approved this in time: this agent $reason. Stay inside the project, or ask the project owner."
+  return 1
 }
 
 # Approve from the web. When the owner turned it on for this agent, the server returns an id and this hook

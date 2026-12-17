@@ -1005,7 +1005,7 @@ const skImg = (img) => { img.classList.add('sk-img'); const done = () => img.cla
 
 // ---------- views: Inbox, Overview, Releases ----------
 const myApprovals = () => state.agents.flatMap((a) => (a.approvals || []).map((r) => ({ ...r, agent: a })));
-const inboxCount = () => (state.notifications || []).length + myApprovals().length;
+const inboxCount = () => (state.notifications || []).length + myApprovals().length + (state.guards || []).length;
 function setView(v) {
   view = v; setDrawer(null); closeCard();
   history.replaceState(null, '', v ? `#v=${v}` : `#t=${topicId}`);
@@ -1040,7 +1040,16 @@ function inboxView() {
   const noteIcon = (n) => /friend request|are now friends|accepted your friend/i.test(n.text) ? 'person_add' : /added you to/i.test(n.text) ? 'group_add' : /approval|asks to use/i.test(n.text) ? 'verified_user' : /^Decision/.test(n.text) ? 'task_alt' : /^Request/.test(n.text) ? 'hourglass_top' : 'chat';
   const open = (n) => guard(async () => { await call('POST', '/notifications/seen', { id: n.id }); if (n.topic_id) { await openTopic(n.topic_id); if (n.seq) jumpTo(n.seq); } else if (n.link) location.href = n.link; else await load(); });
   const done = (n) => guard(async () => { await call('POST', '/notifications/seen', { id: n.id }); await load(); });
+  const guards = state.guards || [];
+  const guardBox = (r) => {
+    const answer = (decision) => guard(async () => { await call('POST', `/approvals/${r.id}`, { decision }); toast(decision === 'allow' ? `Allowed once for ${r.who}` : `Denied for ${r.who}`); await load(); });
+    const danger = /^malware/.test(r.reason);
+    return h('div', { class: `approval-box ${danger ? 'danger' : ''}` }, h('div', { class: 'ap-head' }, icon(danger ? 'gpp_bad' : 'verified_user'), h('b', {}, r.who), h('span', { class: 'muted small' }, ` ${r.reason.replace(/^\w+: /, '')} · ${r.tool} · ${fmtTime(r.created)}`)),
+      r.detail ? h('pre', { class: 'ap-detail' }, r.detail) : null,
+      h('div', { class: 'row' }, h('button', { class: 'pg-primary small', type: 'button', onclick: answer('allow') }, icon('check'), 'Allow once'), h('button', { class: 'pg-quiet small danger', type: 'button', onclick: answer('deny') }, icon('close'), 'Deny')));
+  };
   return [
+    guards.length ? card(`Safeguard: waiting for you (${guards.length})`, h('p', { class: 'muted small' }, 'An agent on a guarded machine wants to step outside its project, read secrets, run a machine-level command, or write something that looks like malware. It waits up to 9 minutes; no answer means no.'), ...guards.map(guardBox)) : null,
     aps.length ? card(`Waiting for your approval (${aps.length})`, ...aps.map(approvalBox)) : null,
     card(notes.length ? `For you (${notes.length})` : null,
       notes.length ? h('ul', { class: 'inbox-list' }, notes.map((n) => h('li', { class: 'inbox-item' }, h('span', { class: 'pg-row-ic' }, icon(noteIcon(n))),

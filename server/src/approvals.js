@@ -14,8 +14,9 @@ export function decide(id, decision, by, message = '') {
   if (r.changes) bus.emit(`a${id}`, decision);
   return r.changes > 0;
 }
-export const closePending = (agentId, why = 'terminal') => all('SELECT id FROM approvals WHERE agent_id=? AND decided IS NULL', agentId).forEach((r) => decide(r.id, why, null));
-export const pendingFor = (agentId) => all('SELECT * FROM approvals WHERE agent_id=? AND decided IS NULL AND created>? ORDER BY id', agentId, now() - APPROVAL_MS);
+export const closePending = (agentId, why = 'terminal') => all("SELECT id FROM approvals WHERE agent_id=? AND decided IS NULL AND IFNULL(kind,'permission')='permission'", agentId).forEach((r) => decide(r.id, why, null));
+export const pendingFor = (agentId) => all("SELECT * FROM approvals WHERE agent_id=? AND decided IS NULL AND created>? AND IFNULL(kind,'permission')='permission' ORDER BY id", agentId, now() - APPROVAL_MS);
+export const pendingGuards = () => all("SELECT * FROM approvals WHERE kind='guard' AND decided IS NULL AND created>? ORDER BY id", now() - APPROVAL_MS);
 // Resolves with the decision, or null after waitMs.
 export function waitDecision(id, waitMs) {
   const r = get('SELECT * FROM approvals WHERE id=?', id);

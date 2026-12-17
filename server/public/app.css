@@ -824,3 +824,6 @@ button.chip{background:var(--panel);font:inherit;font-size:12px}button.chip:hove
 .office-layer.dragging .office-desk-drop{pointer-events:auto;outline:2px dashed #b4befe80;outline-offset:-2px;background:#b4befe14}
 .office-desk-drop.over{background:#b4befe33!important;outline-color:#b4befe!important}
 .office-agent[draggable=true]{cursor:grab}
+/* safeguard */
+.approval-box.danger{border-color:var(--danger);background:color-mix(in srgb,var(--danger) 8%,var(--panel))}.approval-box.danger .ap-head .ic{color:var(--danger)}
+.guard-row .ic{width:22px;height:22px;color:var(--warn);flex:none}.guard-detail{margin:.3em 0 0;font-size:12px;max-height:120px;overflow:auto;white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--line);padding:.4em .6em;border-radius:8px}

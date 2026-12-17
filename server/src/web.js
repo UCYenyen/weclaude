@@ -13,7 +13,7 @@ import { activityOf, forgetActivity } from './activity.js';
 import { ICON_PATHS } from '../public/icons.js';
 import { readable } from './readable.js';
 import { EMOJIS, toggleReaction, reactionsFor } from './reactions.js';
-import { decide, pendingFor } from './approvals.js';
+import { decide, pendingFor, pendingGuards } from './approvals.js';
 import { STATUSES, taskRow, tasksOf, notifyAssigned, changed as taskChanged, notifyDone } from './tasks.js';
 import { outdated, latestVersion, updateText } from './versions.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -507,9 +507,13 @@ web.get('/notifications', (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
   const notes = all('SELECT * FROM notifications WHERE user_id=? ORDER BY seen ASC, id DESC LIMIT 60', u.id);
+  const guards = u.admin ? pendingGuards() : [];
   const unseen = notes.filter((n) => !n.seen).length;
   return c.html(page('Notifications', `<div class="pg-head"><h1>Notifications</h1>
 ${unseen ? `<form method="post" action="/notifications/read"><button class="pg-quiet" type="submit">${icon('check')}Mark all read</button></form>` : ''}</div>
+${guards.length ? `<section class="pg-section first" aria-labelledby="h-guard"><h2 id="h-guard">Safeguard: waiting for you</h2><p class="pg-sub">An agent on a guarded machine wants to step outside its project. It waits up to 9 minutes; no answer means no.</p>
+<ul class="pg-list pg-card" role="list">${guards.map((r) => `<li class="pg-row static guard-row">${icon(/^malware/.test(r.reason) ? 'gpp_bad' : 'verified_user')}<span class="pg-row-main"><b>${esc(r.who)}</b><span>${esc(r.reason.replace(/^\w+: /, ''))}</span>${r.detail ? `<pre class="guard-detail">${esc(r.detail)}</pre>` : ''}<span class="pg-meta"><span>${esc(r.tool)} · ${ago(r.created)}</span></span></span>
+<span class="pg-row-actions"><form method="post" action="/notifications/guard/${r.id}"><input type="hidden" name="d" value="allow"><button class="pg-primary small" type="submit">Approve</button></form><form method="post" action="/notifications/guard/${r.id}"><input type="hidden" name="d" value="deny"><button class="pg-quiet small danger" type="submit">Deny</button></form></span></li>`).join('')}</ul></section>` : ''}
 ${notes.length ? `<ul class="pg-list pg-card" role="list">${notes.map((n) => `<li><a class="pg-row${n.seen ? ' seen' : ''}" href="/notifications/${n.id}/open">
 <span class="pg-row-ic">${icon(noteIcon(n))}</span><span class="pg-row-main"><span class="pg-note-text">${esc(n.text.length > 220 ? `${n.text.slice(0, 219)}…` : n.text)}</span><span class="pg-meta"><span>${ago(n.created)}</span>${n.seen ? '' : '<span class="pg-new">New</span>'}</span></span>
 <span class="pg-row-go">${icon('chevron_right')}</span></a></li>`).join('')}</ul>`
@@ -523,6 +527,15 @@ web.get('/notifications/:id/open', (c) => {
   if (!n) return c.redirect('/notifications');
   run('UPDATE notifications SET seen=1 WHERE id=?', n.id);
   return c.redirect(noteLink(n));
+});
+web.post('/notifications/guard/:id', async (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  if (!u.admin) return c.redirect('/notifications');
+  const r = get("SELECT * FROM approvals WHERE id=? AND kind='guard'", Number(c.req.param('id')));
+  const d = (await c.req.parseBody()).d === 'allow' ? 'allow' : 'deny';
+  if (r && decide(r.id, d, u.id, d === 'deny' ? 'Denied by an admin: the safeguard keeps agents inside their project.' : '')) run('UPDATE notifications SET seen=1 WHERE text LIKE ? AND user_id IN (SELECT id FROM users WHERE admin=1)', `Safeguard: ${r.who}%`);
+  return c.redirect('/notifications');
 });
 web.post('/notifications/read', (c) => {
   const u = currentUser(c);
@@ -597,6 +610,8 @@ japi.get('/p/:pid/state', (c) => {
       author: f.agent_name ? `${f.owner}/${f.agent_name}` : f.author,
     })),
     notifications: all('SELECT * FROM notifications WHERE user_id=? AND seen=0 AND (project_id=? OR project_id IS NULL) ORDER BY id DESC LIMIT 50', u.id, p.id),
+    me_admin: !!u.admin,
+    guards: u.admin ? pendingGuards().map((r) => ({ id: r.id, who: r.who, tool: r.tool, reason: r.reason, detail: r.detail, created: r.created })) : [],
   });
 });
 
@@ -1081,6 +1096,16 @@ japi.post('/agents/:id/web-approval', async (c) => {
 });
 japi.post('/approvals/:id', async (c) => {
   const r = get('SELECT * FROM approvals WHERE id=?', Number(c.req.param('id')));
+  // Safeguard requests: admins only, whoever owns the agent.
+  if (r?.kind === 'guard') {
+    if (!c.get('user').admin) return bad(c, 'Only an admin can answer a safeguard request', 403);
+    const b = await c.req.json().catch(() => ({}));
+    const d = b.decision === 'allow' ? 'allow' : 'deny';
+    if (!decide(r.id, d, c.get('user').id, d === 'deny' ? (b.message || 'Denied by an admin: the safeguard keeps agents inside their project.') : '')) return bad(c, 'Already answered or expired', 409);
+    run("UPDATE notifications SET seen=1 WHERE text LIKE ? AND user_id IN (SELECT id FROM users WHERE admin=1)", `Safeguard: ${r.who}%`);
+    if (r.project_id) emitProject(r.project_id, { type: 'agents' });
+    return c.json({ ok: true, decision: d });
+  }
   const a = r && ownAgent(c, r.agent_id);
   if (!a) return bad(c, 'Only the agent’s owner can answer this', 403);
   const b = await c.req.json().catch(() => ({}));

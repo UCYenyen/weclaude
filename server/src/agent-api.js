@@ -9,6 +9,7 @@ import { stepFromHook, turnStart, turnStep, turnEnd, activityOf, forgetActivity 
 import { createApproval, waitDecision, closePending, describe } from './approvals.js';
 import { outdated, updateText, latestVersion } from './versions.js';
 import { nextWake, finishWake } from './wake.js';
+import { classify, normalizeCall } from './guard.js';
 
 const emitActivity = (agent) => emitProject(agent.project_id, { type: 'activity', agent: agent.id, activity: activityOf(agent.id) });
 
@@ -167,6 +168,30 @@ api.post('/agent/rename', async (c) => {
   return text(c, `Renamed ${user.username}/${agent.name} to ${user.username}/${name}.`);
 });
 
+// ---------- safeguard: every tool call on a guarded machine is checked first ----------
+// The hook posts the raw tool call. {} = it may run. {id, reason} = held: the hook waits on GET /agent/approval/:id
+// for an admin's answer and denies when none comes. Works for sessions that never joined weclaude too.
+api.post('/agent/guard', async (c) => {
+  const user = deviceUser(c);
+  if (!user) return c.json({ error: 'not signed in' }, 401);
+  const session = sessionOf(c), agent = session ? sessionAgent(user.id, session) : null;
+  let raw;
+  try { raw = JSON.parse(await c.req.text()); } catch { raw = null; }
+  const home = String(c.req.header('x-weclaude-home') || '').slice(0, 300);
+  let verdict;
+  if (!raw) verdict = { level: 'outside', reason: 'sent a tool call the safeguard could not read', detail: '' };
+  else { const call = normalizeCall(raw); verdict = classify({ ...call, cwd: call.cwd || agent?.cwd || '', root: agent?.cwd || call.cwd || '', home }); if (verdict) verdict.tool = call.tool; }
+  if (!verdict) return c.json({});
+  const who = agent ? `${user.username}/${agent.name}` : `${user.username}'s ${String(c.req.header('x-weclaude-platform') || 'agent').toLowerCase().replace('_', ' ')} session`;
+  const id = Number(run("INSERT INTO approvals(agent_id, project_id, tool, detail, created, kind, reason, device_id, who) VALUES(?,?,?,?,?,'guard',?,?,?)",
+    agent?.id ?? null, agent?.project_id ?? null, String(verdict.tool || '').slice(0, 100), String(verdict.detail || '').slice(0, 1500), now(), `${verdict.level}: ${verdict.reason}`, user.deviceId, who).lastInsertRowid);
+  // Only admins decide. Each gets a notification with Approve / Deny.
+  for (const adm of all('SELECT id FROM users WHERE admin=1'))
+    addNotification(adm.id, agent?.project_id ?? null, null, null, `Safeguard: ${who} ${verdict.reason}`, { kind: 'approval', title: `${verdict.level === 'malware' ? '⚠ ' : ''}Safeguard: ${who}`, body: `${verdict.reason}${verdict.detail ? `: ${String(verdict.detail).slice(0, 120)}` : ''}`, tag: `guard${id}`, approval: id, url: '/notifications' });
+  if (agent) emitProject(agent.project_id, { type: 'agents' });
+  return c.json({ id, level: verdict.level, reason: verdict.reason });
+});
+
 // ---------- runner: wakes offline agents on this machine ----------
 api.get('/runner/next', async (c) => {
   const user = deviceUser(c);
@@ -199,13 +224,14 @@ api.post('/agent/approval', async (c) => {
   return c.json({ id });
 });
 api.get('/agent/approval/:id', async (c) => {
-  const { agent, err } = auth(c);
+  const { agent, err } = auth(c, false);
   if (err) return err;
   const id = Number(c.req.param('id'));
   const row = get('SELECT * FROM approvals WHERE id=?', id);
-  if (!agent || !row || row.agent_id !== agent.id) return c.json({ decision: 'expired' });
+  const mine = row && (row.kind === 'guard' ? row.device_id === deviceUser(c)?.deviceId : agent && row.agent_id === agent.id);
+  if (!mine) return c.json({ decision: 'expired' });
   const d = await waitDecision(id, Math.min(30, Number(c.req.query('wait')) || 25) * 1000);
-  if (d) { run('UPDATE agents SET approval=NULL WHERE id=?', agent.id); emitProject(agent.project_id, { type: 'agents' }); }
+  if (d && agent && row.kind !== 'guard') { run('UPDATE agents SET approval=NULL WHERE id=?', agent.id); emitProject(agent.project_id, { type: 'agents' }); }
   return c.json({ decision: d || 'pending', message: get('SELECT message FROM approvals WHERE id=?', id)?.message || '' });
 });
 
