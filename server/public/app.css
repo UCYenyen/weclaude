@@ -838,3 +838,6 @@ button.chip{background:var(--panel);font:inherit;font-size:12px}button.chip:hove
   .pg-invite{max-height:none;overflow:visible}
   .pg-check.slim{min-height:48px}
 }
+/* notification titles: what it is about, then who/where and the text */
+.inbox-title,.pg-note-title{display:block;font-weight:600;line-height:1.3}
+.inbox-main .inbox-text,.pg-note-text{color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}

@@ -7,7 +7,7 @@
 import { EventEmitter } from 'node:events';
 import { all, get, run, now, tx, topicRow, topicPath, username, readHook } from './db.js';
 import { turnStart, turnEnd, activityOf } from './activity.js';
-import { sendPush, plain } from './push.js';
+import { sendPush, plain, summarize } from './push.js';
 import { requestWake, wakeProblem } from './wake.js';
 
 export const bus = new EventEmitter(); // web live updates: emit('project:<id>', event)
@@ -66,7 +66,7 @@ export function resolveMentions(projectId, body, to = []) {
 
 // ---------- posting ----------
 // Adds a message to a topic and wakes whoever it concerns. author: {userId, agentId|null}.
-export function postMessage(topicId, author, { body = '', to = [], replyTo = null, kind = 'message', fileId = null, meta = null, wake = true }) {
+export function postMessage(topicId, author, { body = '', to = [], replyTo = null, kind = 'message', fileId = null, meta = null, wake = true, title = '' }) {
   const t = topicRow(topicId);
   const mentions = resolveMentions(t.project_id, body, to);
   const msg = tx(() => {
@@ -85,8 +85,10 @@ export function postMessage(topicId, author, { body = '', to = [], replyTo = nul
     if (u === author.userId && !author.agentId) continue;
     const text = kind === 'decision' ? `Decision in ${topicPath(t)}: ${body}` : kind === 'request' ? `Request in ${topicPath(t)} from ${authorName}: ${body}` : `${authorName} mentioned you in ${topicPath(t)}: ${body}`;
     const pkind = kind === 'decision' || kind === 'request' ? kind : 'mention';
-    const title = kind === 'decision' ? `Decision in #${t.name}` : kind === 'request' ? `${authorName} needs something in #${t.name}` : `${authorName} mentioned you in #${t.name}`;
-    addNotification(u, t.project_id, topicId, msg.seq, text, { kind: pkind, title, body: plain(body), tag: `t${topicId}` });
+    // The title says what it is about: the author's own title, or one taken from the message.
+    const about = String(title || '').trim().slice(0, 90) || summarize(body) || (kind === 'file' ? 'Shared a file' : 'New message');
+    const head = kind === 'decision' ? `Decision: ${about}` : kind === 'request' ? `Request: ${about}` : about;
+    addNotification(u, t.project_id, topicId, msg.seq, text, { kind: pkind, title: head, body: `${authorName} in #${t.name}: ${plain(body, 150)}`, tag: `t${topicId}` });
   }
   emitProject(t.project_id, { type: 'message', topic: topicId, seq: msg.seq });
   if (wake) {
@@ -109,7 +111,7 @@ export function wakeForMessage(topicId, seq) {
   for (const u of mentions.users) run('INSERT OR IGNORE INTO mentions VALUES(?,?,?,?)', topicId, seq, 'u', u);
   for (const a of mentions.agents) run('INSERT OR IGNORE INTO mentions VALUES(?,?,?,?)', topicId, seq, 'a', a);
   const author = username(m.user_id);
-  for (const u of mentions.users) if (u !== m.user_id) addNotification(u, t.project_id, topicId, seq, `${author} mentioned you in ${topicPath(t)}: ${m.body}`, { kind: 'mention', title: `${author} mentioned you in #${t.name}`, body: plain(m.body), tag: `t${topicId}` });
+  for (const u of mentions.users) if (u !== m.user_id) addNotification(u, t.project_id, topicId, seq, `${author} mentioned you in ${topicPath(t)}: ${m.body}`, { kind: 'mention', title: summarize(m.body) || 'Voice message', body: `${author} in #${t.name}: ${plain(m.body, 150)}`, tag: `t${topicId}` });
   const recipients = new Map();
   for (const r of all('SELECT at.agent_id FROM agent_topics at JOIN agents a ON a.id=at.agent_id WHERE at.topic_id=? AND a.active=1', topicId)) recipients.set(r.agent_id, false);
   for (const a of mentions.agents) recipients.set(a, true);
@@ -117,10 +119,13 @@ export function wakeForMessage(topicId, seq) {
   queueWakes(topicId, recipients);
 }
 
+// Title of a stored notification: its own, or (older ones) taken from the text after "...: ".
+export const noteTitle = (n) => n.title || summarize(String(n.text || '').replace(/^[^:]{0,120}?:\s/, '')) || 'Notification';
 export function addNotification(userId, projectId, topicId, seq, text, push = null) {
   const link = push?.url || null;
-  const id = run('INSERT INTO notifications(user_id, project_id, topic_id, seq, text, created, link) VALUES(?,?,?,?,?,?,?)', userId, projectId, topicId, seq, String(text).slice(0, 500), now(), link).lastInsertRowid;
-  emitUser(userId, { type: 'notification', id: Number(id), text, project: projectId, topic: topicId, seq, link });
+  const title = String(push?.title || noteTitle({ text })).replace(/^⚠\s*/, '').slice(0, 120);
+  const id = run('INSERT INTO notifications(user_id, project_id, topic_id, seq, text, created, link, title) VALUES(?,?,?,?,?,?,?,?)', userId, projectId, topicId, seq, String(text).slice(0, 500), now(), link, title).lastInsertRowid;
+  emitUser(userId, { type: 'notification', id: Number(id), text, title, project: projectId, topic: topicId, seq, link });
   if (push) pushTo(userId, projectId, topicId, seq, push);
 }
 export function pushTo(userId, projectId, topicId, seq, { kind, title, body, tag, url: link, approval }) {

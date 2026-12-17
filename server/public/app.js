@@ -1053,7 +1053,7 @@ function inboxView() {
     aps.length ? card(`Waiting for your approval (${aps.length})`, ...aps.map(approvalBox)) : null,
     card(notes.length ? `For you (${notes.length})` : null,
       notes.length ? h('ul', { class: 'inbox-list' }, notes.map((n) => h('li', { class: 'inbox-item' }, h('span', { class: 'pg-row-ic' }, icon(noteIcon(n))),
-        h('button', { class: 'inbox-main', type: 'button', onclick: open(n) }, h('span', { class: 'inbox-text' }, n.text), h('span', { class: 'muted small' }, fmtTime(n.created))),
+        h('button', { class: 'inbox-main', type: 'button', onclick: open(n) }, h('b', { class: 'inbox-title' }, n.title || 'Notification'), h('span', { class: 'inbox-text' }, n.text), h('span', { class: 'muted small' }, fmtTime(n.created))),
         iconBtn('check', 'Mark done', done(n), 'sm'))))
         : h('div', { class: 'empty-state' }, icon('task_alt'), h('b', {}, 'All caught up'), h('span', { class: 'muted small' }, 'Mentions, requests, decisions and approvals for you show up here.')),
       notes.length > 1 ? h('button', { class: 'ghost small', type: 'button', onclick: guard(async () => { await call('POST', '/notifications/seen', { all: true }); await load(); }) }, icon('check'), 'Mark all done') : null,

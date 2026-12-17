@@ -48,6 +48,19 @@ export const plain = (s, n = 180) => {
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 };
 
+// A notification title: what a message is about, in a few words. Its first heading, or else its first
+// sentence without the greeting and @mentions, cut at a word near 70 characters.
+export const summarize = (s, n = 70) => {
+  const lines = String(s || '').replace(/```[\s\S]*?```/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean);
+  const head = lines.find((l) => /^#{1,6}\s/.test(l));
+  let t = plain(head || lines.find((l) => plain(l.replace(/@[\w./-]+/g, '')).replace(/[\s,.:;!-]/g, '').length > 2) || lines[0] || '', 400);
+  t = t.replace(/^((hi|hey|hello|halo|ok(ay)?|thanks|thank you)\b[\s,!.:-]*)/i, '').replace(/^(@[\w./-]+[\s,:]*)+/, '').replace(/^[-*\d.)\s]+/, '').trim();
+  const end = t.search(/[.!?](\s|$)|:\s/);
+  if (end >= 12) t = t.slice(0, end);
+  if (t.length > n) { const cut = t.slice(0, n - 1); t = `${cut.slice(0, Math.max(cut.lastIndexOf(' '), n - 20))}…`; }
+  return t ? t[0].toUpperCase() + t.slice(1) : '';
+};
+
 // payload: {title, body, url, tag}. Respects the person's choices unless kind is 'test'.
 export async function sendPush(userId, kind, payload) {
   if (kind !== 'test' && !prefsOf(userId)[kind]) return 0;

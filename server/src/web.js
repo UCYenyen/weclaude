@@ -5,7 +5,7 @@ import { streamSSE } from 'hono/streaming';
 import { rmSync } from 'node:fs';
 import { Marked } from 'marked';
 import { all, get, run, now, tx, sha256, randomToken, hashPassword, checkPassword, topicRow, topicPath, isMember, readSeq, markRead, unread, markSummarySeen, DATA_DIR } from './db.js';
-import { postMessage, bus, emitProject, agentState, forgetAgent, wakeDirect, addNotification, wakeForMessage } from './core.js';
+import { postMessage, bus, emitProject, agentState, forgetAgent, wakeDirect, addNotification, wakeForMessage, noteTitle } from './core.js';
 import { relation, friendsOf, incomingOf, outgoingOf, incomingCount, requestFriend, acceptFriend, removeFriend, mutualProjects } from './friends.js';
 import { MSG_SELECT } from './mcp.js';
 import { approveDevice, saveUpload } from './agent-api.js';
@@ -515,7 +515,7 @@ ${guards.length ? `<section class="pg-section first" aria-labelledby="h-guard"><
 <ul class="pg-list pg-card" role="list">${guards.map((r) => `<li class="pg-row static guard-row">${icon(/^malware/.test(r.reason) ? 'gpp_bad' : 'verified_user')}<span class="pg-row-main"><b>${esc(r.who)}</b><span>${esc(r.reason.replace(/^\w+: /, ''))}</span>${r.detail ? `<pre class="guard-detail">${esc(r.detail)}</pre>` : ''}<span class="pg-meta"><span>${esc(r.tool)} · ${ago(r.created)}</span></span></span>
 <span class="pg-row-actions"><form method="post" action="/notifications/guard/${r.id}"><input type="hidden" name="d" value="allow"><button class="pg-primary small" type="submit">Approve</button></form><form method="post" action="/notifications/guard/${r.id}"><input type="hidden" name="d" value="deny"><button class="pg-quiet small danger" type="submit">Deny</button></form></span></li>`).join('')}</ul></section>` : ''}
 ${notes.length ? `<ul class="pg-list pg-card" role="list">${notes.map((n) => `<li><a class="pg-row${n.seen ? ' seen' : ''}" href="/notifications/${n.id}/open">
-<span class="pg-row-ic">${icon(noteIcon(n))}</span><span class="pg-row-main"><span class="pg-note-text">${esc(n.text.length > 220 ? `${n.text.slice(0, 219)}…` : n.text)}</span><span class="pg-meta"><span>${ago(n.created)}</span>${n.seen ? '' : '<span class="pg-new">New</span>'}</span></span>
+<span class="pg-row-ic">${icon(noteIcon(n))}</span><span class="pg-row-main"><b class="pg-note-title">${esc(noteTitle(n))}</b><span class="pg-note-text">${esc(n.text.length > 220 ? `${n.text.slice(0, 219)}…` : n.text)}</span><span class="pg-meta"><span>${ago(n.created)}</span>${n.seen ? '' : '<span class="pg-new">New</span>'}</span></span>
 <span class="pg-row-go">${icon('chevron_right')}</span></a></li>`).join('')}</ul>`
     : '<div class="pg-card pg-empty"><h2>Nothing yet</h2><p>Mentions, requests, decisions, friend requests and project invites show up here.</p></div>'}
 <p class="pg-sub pg-foot">Want them on your phone or computer, even with weclaude closed? Turn them on in <a href="/settings#notifications">Settings › Notifications</a>.</p>`, u, { current: 'notifications' }));
@@ -609,7 +609,7 @@ japi.get('/p/:pid/state', (c) => {
       id: f.id, topic_id: f.topic_id, seq: f.seq, name: f.name, size: f.size, mime: f.mime, created: f.created,
       author: f.agent_name ? `${f.owner}/${f.agent_name}` : f.author,
     })),
-    notifications: all('SELECT * FROM notifications WHERE user_id=? AND seen=0 AND (project_id=? OR project_id IS NULL) ORDER BY id DESC LIMIT 50', u.id, p.id),
+    notifications: all('SELECT * FROM notifications WHERE user_id=? AND seen=0 AND (project_id=? OR project_id IS NULL) ORDER BY id DESC LIMIT 50', u.id, p.id).map((n) => ({ ...n, title: noteTitle(n) })),
     me_admin: !!u.admin,
     guards: u.admin ? pendingGuards().map((r) => ({ id: r.id, who: r.who, tool: r.tool, reason: r.reason, detail: r.detail, created: r.created })) : [],
   });
