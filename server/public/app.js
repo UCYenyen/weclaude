@@ -1149,13 +1149,14 @@ function taskModal(t) {
   const body = h('textarea', { rows: 4, placeholder: 'Details, acceptance criteria, links' }); body.value = t?.body || '';
   const topicSel = h('select', {}, h('option', { value: '' }, 'No topic'), allTopics().map((x) => h('option', { value: x.id, selected: t ? x.id === t.topic_id : x.id === topicId }, `${x.group} / #${x.name}`)));
   const agentSel = h('select', {}, h('option', { value: '' }, 'Nobody yet'), state.agents.map((a) => h('option', { value: a.id, selected: t?.agent_id === a.id }, `${a.owner}/${a.name} · ${a.state}`)));
-  modal(t ? `Task #${t.id}` : 'New task', h('div', { class: 'form' }, h('label', {}, 'Title', title), h('label', {}, 'Details', body), h('label', {}, 'Topic', topicSel), h('label', {}, 'Assign to', agentSel),
+  const isNew = !t || t._new;
+  modal(!isNew ? `Task #${t.id}` : `New task${t?.agent_id ? ` for ${state.agents.find((a) => a.id === t.agent_id)?.name || 'agent'}` : ''}`, h('div', { class: 'form' }, h('label', {}, 'Title', title), h('label', {}, 'Details', body), h('label', {}, 'Topic', topicSel), h('label', {}, 'Assign to', agentSel),
     h('p', { class: 'muted small' }, 'The agent is woken with the task and moves it to Doing and Done; you are notified when it is done.')),
-  [['Cancel', () => {}, 'ghost'], [t ? 'Save' : 'Create task', async () => {
+  [['Cancel', () => {}, 'ghost'], [!isNew ? 'Save' : 'Create task', async () => {
     if (!title.value.trim()) { toast('A task needs a title'); return false; }
     const data = { title: title.value, body: body.value, topic_id: topicSel.value ? Number(topicSel.value) : null, agent_id: agentSel.value ? Number(agentSel.value) : null };
-    if (t) await call('PATCH', `/tasks/${t.id}`, data); else await call('POST', `/p/${PID}/tasks`, data);
-    toast(t ? 'Task saved' : data.agent_id ? 'Task created and the agent was told' : 'Task created');
+    if (!isNew) await call('PATCH', `/tasks/${t.id}`, data); else await call('POST', `/p/${PID}/tasks`, data);
+    toast(!isNew ? 'Task saved' : data.agent_id ? 'Task created and the agent was told' : 'Task created');
     if (view === 'tasks') await renderView(); else setView('tasks');
   }]]);
 }
@@ -1200,9 +1201,12 @@ function officeView() {
   const list = state.agents.map((a) => {
     const room = roomOf(a), last = a.activity?.steps?.at(-1);
     const line = room === 'work' ? (last && Date.now() - last.at < 90000 ? `${stepText(last, true)}…` : 'Thinking…') : room === 'wait' ? (a.approval ? `Needs approval: ${a.approval}` : a.task) : room === 'idle' ? (a.task || 'Free') : 'Offline';
-    return { key: `${a.owner}/${a.name}`, name: a.name, owner: a.owner, color: AV[hashOf(`${a.owner}/${a.name}`) % AV.length], room, line };
+    return { key: `${a.owner}/${a.name}`, id: a.id, name: a.name, owner: a.owner, color: AV[hashOf(`${a.owner}/${a.name}`) % AV.length], room, line, manage: canManage(a) };
   });
-  mountOffice(host, list, (el, a) => showProfile(el, { name: a.key, agent: true })).catch((e) => host.replaceChildren(h('p', { class: 'muted small' }, e.message)));
+  mountOffice(host, list, (el, a) => showProfile(el, { name: a.key, agent: true }), {
+    canDrag: (a) => a.manage && !isViewer(),
+    onAssign: (a) => taskModal({ agent_id: a.id, title: '', body: '', topic_id: topicId, _new: true }),
+  }).catch((e) => host.replaceChildren(h('p', { class: 'muted small' }, e.message)));
   return host;
 }
 

@@ -122,10 +122,31 @@ function bed(x, bx, by, blanket) {
   x.fillStyle = '#7c5a3a'; x.fillRect(bx + 1, by + 39, 22, 2);           // foot
 }
 
-let timer = null;
+let timer = null, raf = 0;
+// Where each agent stood last time, so a change of room is walked instead of jumped.
+const lastSpot = new Map();
+// Doorways each room is entered through (map pixels), for the walking path.
+const DOORS = { work: { x: 240, y: 112 }, idle: { x: 290, y: 116 }, wait: { x: 290, y: 196 }, sleep: { x: 132, y: 286 } };
+const HALL = { x: 262, y: 150 };
+const WALK_MS = 2200;
+function path(from, fromRoom, to, toRoom) {
+  if (fromRoom === toRoom) return [from, to];
+  return [from, DOORS[fromRoom], HALL, DOORS[toRoom], to];
+}
+function along(pts, t) {
+  const seg = []; let total = 0;
+  for (let i = 1; i < pts.length; i++) { const d = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y); seg.push(d); total += d; }
+  let dist = t * total;
+  for (let i = 0; i < seg.length; i++) {
+    if (dist <= seg[i] || i === seg.length - 1) { const k = seg[i] ? Math.min(1, dist / seg[i]) : 1, a = pts[i], b = pts[i + 1]; return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, dx: b.x - a.x, dy: b.y - a.y }; }
+    dist -= seg[i];
+  }
+  return { ...pts[pts.length - 1], dx: 0, dy: 1 };
+}
 // agents: [{key, name, owner, color, room: 'work'|'idle'|'wait'|'sleep', line}]; onPick(el, agent)
-export async function mountOffice(host, agents, onPick) {
+export async function mountOffice(host, agents, onPick, opts = {}) {
   if (timer) { clearInterval(timer); timer = null; }
+  if (raf) { cancelAnimationFrame(raf); raf = 0; }
   if (!host.firstChild) { const sk = document.createElement('div'); sk.className = 'sk office-skeleton'; sk.setAttribute('aria-label', 'Loading the office'); host.append(sk); }
   const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
   canvas.setAttribute('role', 'img');
@@ -150,6 +171,16 @@ export async function mountOffice(host, agents, onPick) {
   for (const s of seats) s.sheet = await sheetFor(s.a.key, s.a.color, s.kind === 'sleep');
   host.classList.add('office-map');
   host.replaceChildren(canvas, layer);
+  // walks: an agent whose room changed since the last view walks there through the doorways
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const t0 = performance.now();
+  for (const s of seats) {
+    const spot = { x: s.x, y: s.kind === 'sleep' ? 320 : s.y, room: s.kind };
+    const prev = lastSpot.get(s.a.key);
+    if (prev && prev.room !== spot.room && !reduce) s.walk = { pts: path(prev, prev.room, spot, spot.room), start: t0 };
+    lastSpot.set(s.a.key, spot);
+  }
+  const walking = () => seats.some((s) => s.walk && performance.now() - s.walk.start < WALK_MS);
   const overflow = Object.fromEntries(Object.entries(by).map(([k, l]) => [k, Math.max(0, l.length - { work: DESKS, idle: SOFA_SEATS, wait: BENCHES, sleep: BEDS }[k].length)]));
 
   let tick = 0;
@@ -172,7 +203,7 @@ export async function mountOffice(host, agents, onPick) {
       x.drawImage(desk, dx, dy);
       x.drawImage(s ? [pc1, pc2, pc3][(tick + i) % 3] : pcOff, dx + 16, dy - 14);
       x.drawImage(chair, dx + 16, dy + 32);
-      if (s) drawChar(x, s.sheet, 1, 3 + ((tick + i) % 2), s.x, s.y);
+      if (s && !s.walk) drawChar(x, s.sheet, 1, 3 + ((tick + i) % 2), s.x, s.y);
     });
     // lounge
     x.drawImage(paint, 292, 14); x.drawImage(bigPaint, 360, 10); x.drawImage(paint2, 436, 14);
@@ -180,13 +211,13 @@ export async function mountOffice(host, agents, onPick) {
     x.drawImage(sofaF, 360, 52); x.drawImage(table, 360, 68); x.drawImage(coffee, 368, 74); x.drawImage(sofaB, 360, 104);
     x.drawImage(sofaS, 328, 72);
     x.save(); x.translate(424, 72); x.scale(-1, 1); x.drawImage(sofaS, 0, 0); x.restore();
-    for (const s of seats.filter((z) => z.kind === 'idle')) drawChar(x, s.sheet, s.row, 7, s.x, s.y, s.flip);
+    for (const s of seats.filter((z) => z.kind === 'idle' && !z.walk)) drawChar(x, s.sheet, s.row, 7, s.x, s.y, s.flip);
     // waiting area
     // waiting room: clock and a painting on the wall, cushioned chairs in a row, a side table with coffee
     x.drawImage(clock, 290, 166); x.drawImage(bigPaint, 360, 166); x.drawImage(paint, 430, 170); x.drawImage(plant2, 458, 218);
     x.drawImage(sideTable, 352, 212); x.drawImage(coffee, 360, 218);
     BENCHES.forEach((bx) => x.drawImage(waitChair, bx, 214));
-    for (const s of seats.filter((z) => z.kind === 'wait')) {
+    for (const s of seats.filter((z) => z.kind === 'wait' && !z.walk)) {
       drawChar(x, s.sheet, 0, 7, s.x, s.y);
       // speech bubble with dots, blinking
       x.fillStyle = '#3f2832'; x.fillRect(s.x + 9, s.y - 9, 13, 9); x.fillStyle = '#ffffff'; x.fillRect(s.x + 10, s.y - 8, 11, 7); x.fillRect(s.x + 11, s.y - 1, 2, 2);
@@ -195,10 +226,20 @@ export async function mountOffice(host, agents, onPick) {
     // bedroom
     x.fillStyle = '#45475a'; x.fillRect(404, 286, 44, 28); x.fillStyle = '#0b0c18'; x.fillRect(407, 289, 38, 22); x.fillStyle = '#f9e2af'; x.fillRect(434, 292, 6, 6); x.fillStyle = '#0b0c18'; x.fillRect(432, 291, 4, 4);
     x.drawImage(paint2, 24, 286); x.drawImage(plant2, 456, 284);
-    BEDS.forEach((bx) => { const s = seats.find((z) => z.kind === 'sleep' && z.x === bx); bed(x, bx, 330, s ? s.a.color : '#7f849c'); if (s) x.drawImage(s.sheet, 7 * FW, 5, FW, 15, bx + 4, 329, FW, 15); });
+    BEDS.forEach((bx) => { const s = seats.find((z) => z.kind === 'sleep' && z.x === bx); bed(x, bx, 330, s && !s.walk ? s.a.color : '#7f849c'); if (s && !s.walk) x.drawImage(s.sheet, 7 * FW, 5, FW, 15, bx + 4, 329, FW, 15); });
+    // walkers on top: walk frames 0-2 in the direction of travel (left is the right row mirrored)
+    for (const s of seats.filter((z) => z.walk)) {
+      const k = Math.min(1, (performance.now() - s.walk.start) / WALK_MS);
+      if (k >= 1) { s.walk = null; continue; }
+      const p = along(s.walk.pts, k), horiz = Math.abs(p.dx) > Math.abs(p.dy);
+      const row = horiz ? 2 : p.dy < 0 ? 1 : 0, frame = Math.floor(performance.now() / 140) % 3;
+      drawChar(x, s.sheet, row, frame, Math.round(p.x), Math.round(p.y), horiz && p.dx < 0);
+    }
     tick++;
   };
   draw();
+  const loop = () => { draw(); if (walking()) raf = requestAnimationFrame(loop); else raf = 0; };
+  if (walking()) raf = requestAnimationFrame(loop);
   timer = setInterval(() => { if (!document.body.contains(canvas)) { clearInterval(timer); timer = null; return; } if (!matchMedia('(prefers-reduced-motion: reduce)').matches) draw(); }, 420);
 
   // HTML layer: room names, agent buttons with name pills, overflow counts, Zzz
@@ -219,6 +260,22 @@ export async function mountOffice(host, agents, onPick) {
     b.append(pill);
     if (s.kind === 'sleep') { const z = document.createElement('span'); z.className = 'zzz'; z.setAttribute('aria-hidden', 'true'); z.innerHTML = '<i>z</i><i>z</i><i>Z</i>'; b.append(z); }
     b.addEventListener('click', () => onPick(b, s.a));
+    if (opts.canDrag?.(s.a)) {
+      b.draggable = true;
+      b.addEventListener('dragstart', (e) => { e.dataTransfer.setData('application/x-weclaude-office', s.a.key); e.dataTransfer.effectAllowed = 'move'; layer.classList.add('dragging'); });
+      b.addEventListener('dragend', () => layer.classList.remove('dragging'));
+    }
     layer.append(b);
   }
+  // Empty desks take a dragged agent: the page opens a new task for it.
+  if (opts.onAssign) DESKS.forEach(([dx, dy], i) => {
+    if (seats.some((z) => z.kind === 'work' && z.desk === i)) return;
+    const d = document.createElement('div'); d.className = 'office-desk-drop';
+    Object.assign(d.style, { left: pct(dx, W), top: pct(dy - 14, H), width: pct(48, W), height: pct(64, H) });
+    d.title = 'Drop an agent here to give it a task';
+    d.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('application/x-weclaude-office')) { e.preventDefault(); d.classList.add('over'); } });
+    d.addEventListener('dragleave', () => d.classList.remove('over'));
+    d.addEventListener('drop', (e) => { e.preventDefault(); d.classList.remove('over'); const key = e.dataTransfer.getData('application/x-weclaude-office'); const a = agents.find((z) => z.key === key); if (a) opts.onAssign(a); });
+    layer.append(d);
+  });
 }
