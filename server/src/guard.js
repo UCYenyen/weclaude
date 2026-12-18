@@ -27,7 +27,7 @@ const MALWARE = [
   [/\bhistory\s+-c\b|unset\s+HISTFILE|>\s*~?\/?\.bash_history/i, 'erasing shell history'],
 ];
 const SAFE_PREFIX = ['/dev/null', '/dev/stdout', '/dev/stderr', '/dev/tty'];
-const SAFE_DIR = [/^\/tmp\/claude-\d+\//, /^\/usr\/(local\/)?(s?bin|lib|share|include)\//, /^\/(s?bin|lib|lib64)\//, /^\/opt\/homebrew\//];
+const SAFE_DIR = [/^\/tmp(\/|$)/, /^\/var\/tmp(\/|$)/, /^\/usr\/(local\/)?(s?bin|lib|share|include)\//, /^\/(s?bin|lib|lib64)\//, /^\/opt\/homebrew\//];
 
 const strings = (v, out = []) => { if (typeof v === 'string') out.push(v); else if (Array.isArray(v)) v.forEach((x) => strings(x, out)); else if (v && typeof v === 'object') Object.values(v).forEach((x) => strings(x, out)); return out; };
 const norm = (p, cwd, home) => {
