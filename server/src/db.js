@@ -50,10 +50,14 @@ for (const [table, col, type] of [['users', 'email', "TEXT DEFAULT ''"], ['users
   if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
 }
 
+db.exec('CREATE TABLE IF NOT EXISTS server_settings(key TEXT PRIMARY KEY, value TEXT)');
 export const all = (sql, ...p) => db.prepare(sql).all(...p);
 export const get = (sql, ...p) => db.prepare(sql).get(...p);
 export const run = (sql, ...p) => db.prepare(sql).run(...p);
 export const now = () => Date.now();
+// Server-wide switches an admin sets on the Settings page.
+export const setting = (key, def = null) => db.prepare('SELECT value FROM server_settings WHERE key=?').get(key)?.value ?? def;
+export const setSetting = (key, value) => db.prepare('INSERT INTO server_settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value));
 
 export function tx(fn) {
   db.exec('BEGIN IMMEDIATE');

@@ -4,7 +4,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { rmSync } from 'node:fs';
 import { Marked } from 'marked';
-import { all, get, run, now, tx, sha256, randomToken, hashPassword, checkPassword, topicRow, topicPath, isMember, readSeq, markRead, unread, markSummarySeen, DATA_DIR } from './db.js';
+import { all, get, run, now, tx, sha256, randomToken, hashPassword, checkPassword, topicRow, topicPath, isMember, readSeq, markRead, unread, markSummarySeen, setting, setSetting, DATA_DIR } from './db.js';
 import { postMessage, bus, emitProject, agentState, forgetAgent, wakeDirect, addNotification, wakeForMessage, noteTitle, rerouteMessage } from './core.js';
 import { relation, friendsOf, incomingOf, outgoingOf, incomingCount, requestFriend, acceptFriend, removeFriend, mutualProjects } from './friends.js';
 import { MSG_SELECT } from './mcp.js';
@@ -298,6 +298,13 @@ ${field('Send at', `<input id="dtime" type="time" name="time" value="${esc(d.dig
 ${digestAvailable() ? '' : '<p class="pg-hint">WhatsApp is not connected on this server yet, so digests are not sent. An admin can connect it.</p>'}
 <div class="pg-actions"><button class="pg-quiet" type="submit" name="test" value="1"${d.whatsapp && digestAvailable() ? '' : ' disabled'}>Send me a test digest</button><button class="pg-primary" type="submit">Save</button></div></form>`; })()}</section>
 
+${u.admin ? (() => { const on = setting('guard', 'on') !== 'off';
+  return `<section class="pg-section" id="safeguard" aria-labelledby="h-guard"><h2 id="h-guard">Safeguard</h2>
+<p class="pg-sub">On guarded machines, agents ask an admin before they leave their project, open secret files or run risky commands. Only admins see this.</p>${okIn('safeguard')}
+<form method="post" action="/settings/safeguard" class="pg-card pg-form pg-kinds"><fieldset><legend>Safeguard</legend>
+<label class="pg-check"><input type="checkbox" name="on"${on ? ' checked' : ''}><span><b>Check agents' tool calls</b><span class="pg-hint">${on ? 'On. Agents wait for your approval before anything outside their project.' : 'Off. Agents run every tool call without asking, on every guarded machine.'}</span></span></label></fieldset>
+<div class="pg-actions"><button class="pg-primary" type="submit">Save</button></div></form></section>`; })() : ''}
+
 <section class="pg-section" aria-labelledby="h-session"><h2 id="h-session">This browser</h2>
 <div class="pg-card pg-rowline"><span>Signed in as <b>${esc(u.username)}</b></span><form method="post" action="/logout"><button class="pg-quiet" type="submit">${icon('logout')}Sign out</button></form></div></section>`, u, { current: 'settings' });
 }
@@ -305,7 +312,7 @@ web.get('/settings', (c) => {
   const u = currentUser(c);
   if (!u) return needLogin(c);
   // Only fixed messages, keyed by section: a link cannot make the page show text of its choosing.
-  const OK = { account: 'Account saved.', password: 'Password changed.', devices: 'Device signed out.', notifications: 'Notification choices saved.', digest: 'Digest settings saved.', digestsent: 'Test digest sent to your WhatsApp.', digestempty: 'Nothing happened in the last 24 hours, so there is nothing to send.', digestfail: 'Could not send on WhatsApp. Check the number, or try again later.' };
+  const OK = { account: 'Account saved.', password: 'Password changed.', devices: 'Device signed out.', notifications: 'Notification choices saved.', digest: 'Digest settings saved.', digestsent: 'Test digest sent to your WhatsApp.', digestempty: 'Nothing happened in the last 24 hours, so there is nothing to send.', digestfail: 'Could not send on WhatsApp. Check the number, or try again later.', safeguard: 'Safeguard settings saved.' };
   const at = c.req.query('done') || '';
   return c.html(settingsPage(u, { ok: OK[at] || '', okAt: at }));
 });
@@ -344,6 +351,17 @@ web.post('/settings/digest', async (c) => {
     try { await sendWhatsApp(phone, text); return c.redirect('/settings?done=digestsent#digest'); } catch { return c.redirect('/settings?done=digestfail#digest'); }
   }
   return c.redirect('/settings?done=digest#digest');
+});
+web.post('/settings/safeguard', async (c) => {
+  const u = currentUser(c);
+  if (!u) return needLogin(c);
+  if (!u.admin) return c.text('Only an admin can change the safeguard', 403);
+  const f = await c.req.parseBody();
+  const on = f.on === 'on';
+  setSetting('guard', on ? 'on' : 'off');
+  // Turning it off lets the agents already waiting carry on.
+  if (!on) for (const r of pendingGuards()) if (decide(r.id, 'allow', u.id)) run('UPDATE notifications SET seen=1 WHERE text LIKE ? AND user_id IN (SELECT id FROM users WHERE admin=1)', `Safeguard: ${r.who}%`);
+  return c.redirect('/settings?done=safeguard#safeguard');
 });
 web.post('/settings/notifications', async (c) => {
   const u = currentUser(c);

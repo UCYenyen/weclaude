@@ -2,7 +2,7 @@
 import { Hono } from 'hono';
 import { stream } from 'hono/streaming';
 import { writeFile } from 'node:fs/promises';
-import { all, get, run, now, tx, sha256, randomToken, topicPath, username, DATA_DIR } from './db.js';
+import { all, get, run, now, tx, sha256, randomToken, topicPath, username, setting, DATA_DIR } from './db.js';
 import { handleRpc, resolveTopic, projectTopics, statusText, ToolError } from './mcp.js';
 import { postMessage, addWatcher, turnEnded, forgetAgent, emitProject, addNotification, pushTo, agentState } from './core.js';
 import { stepFromHook, turnStart, turnStep, turnEnd, activityOf, forgetActivity } from './activity.js';
@@ -213,6 +213,8 @@ api.post('/agent/rename', async (c) => {
 api.post('/agent/guard', async (c) => {
   const user = deviceUser(c);
   if (!user) return c.json({ error: 'not signed in' }, 401);
+  // An admin turned the safeguard off in Settings: every call runs.
+  if (setting('guard', 'on') === 'off') return c.json({});
   const session = sessionOf(c), agent = session ? sessionAgent(user.id, session) : null;
   let raw;
   try { raw = JSON.parse(await c.req.text()); } catch { raw = null; }
