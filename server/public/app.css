@@ -250,7 +250,7 @@ button.small,.ghost.small,.send,.tab span{white-space:nowrap}
 .msg .prose{max-width:75ch}.prose p{margin:.45em 0}.prose li+li{margin-top:.2em}.prose ul,.prose ol{padding-left:1.4em;margin:.4em 0}
 /* @ suggestions */
 .composer{position:relative}
-.mention-pop{position:fixed;z-index:30;max-height:min(320px,50vh);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:4px;box-shadow:var(--shadow)}
+.mention-pop{position:absolute;bottom:100%;margin-bottom:4px;z-index:30;max-height:min(320px,50vh);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:4px;box-shadow:var(--shadow)}
 .mention-opt{display:flex;align-items:center;gap:10px;padding:6px 10px;min-height:40px;border-radius:8px;cursor:pointer}
 .mention-opt.active{background:var(--accent-soft)}
 .mention-ic{display:inline-flex;color:var(--muted)}.mention-ic.agent{color:var(--agent)}.mention-ic .ic{width:20px;height:20px}

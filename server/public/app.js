@@ -822,13 +822,16 @@ function mentionPicker(ta) {
     render();
     place();
   }
-  // Fixed to the viewport just above the text box, like the menus, so no scrolling parent can clip it.
+  // Anchored to the composer (position:relative), just above the text box. A viewport-fixed list landed off
+  // screen on iPhone: with the keyboard open Safari scrolls the page, and fixed coordinates miss that offset.
   function place() {
-    const r = ta.getBoundingClientRect();
-    const w = Math.min(420, Math.max(260, r.width));
+    const box = pop.offsetParent || ta.parentElement;
+    const r = ta.getBoundingClientRect(), b = box.getBoundingClientRect();
+    const w = Math.min(420, Math.max(260, r.width), b.width - 16);
     pop.style.width = `${w}px`;
-    pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
-    pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 6)}px`;
+    pop.style.left = `${Math.max(8, Math.min(r.left - b.left, b.width - w - 8))}px`;
+    // bottom:100% in CSS keeps it just above the composer, whatever the text box does next.
+    pop.style.maxHeight = `${Math.max(120, Math.min(320, b.top - (window.visualViewport?.offsetTop ?? 0) - 12))}px`;
   }
   function pick() {
     const c = items[active];

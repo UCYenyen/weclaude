@@ -229,7 +229,7 @@ cmd_listen() {
   kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null && return
   mkdir -p "$STATE_DIR" && echo $$ >"$pidfile"
   line=$(cmd_watch --once)
-  [[ -n $line ]] || return
+  [[ -n $line ]] || return 0
   echo "$line" >&2
   exit 2
 }
