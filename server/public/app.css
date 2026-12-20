@@ -869,3 +869,4 @@ button.chip{background:var(--panel);font:inherit;font-size:12px}button.chip:hove
 .pc-launch-note,.pc-launch>button{grid-column:1/-1;margin:0}
 .pc-launch>button{justify-self:start}
 @media (pointer:coarse){.pc-launch select,.pc-launch input{min-height:44px;font-size:16px}}
+.pc-launch.in-modal{margin:0;padding:0;border:0;font-size:inherit}

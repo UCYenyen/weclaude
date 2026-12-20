@@ -140,6 +140,7 @@ function agentMenu(a) {
     { icon: 'edit', label: 'Rename agent…', run: () => renameAgent(a) },
     a.owner === ME && a.state === 'offline' && !a.wake_problem ? { icon: 'power_settings_new', label: 'Wake', run: () => wakeAgent(a) } : null,
     a.outdated ? { icon: 'update', label: `Ask to update (${a.version || '?'} → ${a.latest})`, run: () => askUpdate(a) } : null,
+    a.owner === ME && a.platform === 'CLAUDE_CODE' && a.launch ? { icon: 'tune', label: 'Session settings…', hint: launchSummary(a), run: () => launchModal(a) } : null,
     a.owner === ME ? { icon: a.web_approval ? 'gpp_bad' : 'verified_user', label: a.web_approval ? 'Stop approving from web' : 'Approve from web…', run: () => toggleWebApproval(a) } : null,
     '-',
     { icon: 'person_remove', label: 'Remove from project', danger: true, run: async () => { if (confirm(`Remove ${a.owner}/${a.name} from the project?`)) { await call('POST', `/agents/${a.id}/remove`); await load(); } } },
@@ -519,6 +520,48 @@ function launchSettings(a) {
       : 'Its machine has no runner, so it cannot be woken, put to sleep or restarted from here. Run "weclaude runner install" there once.'),
     L.runner ? h('button', { class: 'pg-quiet small', type: 'button', disabled: a.state === 'thinking', title: a.state === 'thinking' ? 'Wait until it is idle' : '',
       onclick: guard(async () => { await call('POST', `/agents/${a.id}/restart`); await load(); toast(`Restarting ${a.name} with these settings…`); }) }, icon('restart_alt'), a.state === 'offline' ? 'Start with these settings' : 'Restart now to apply') : null);
+}
+// "claude-opus-5-5" -> "Opus 5.5", the name people know a model by.
+function modelName(id) {
+  if (!id) return '';
+  const known = state.launch_options?.models.find(([m]) => m && id.startsWith(m))?.[1];
+  if (known) return known;
+  const m = /claude-([a-z]+)-(\d+)-(\d+)/i.exec(id);
+  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : id;
+}
+// One line for the menu: model · effort · sleep.
+function launchSummary(a) {
+  const L = a.launch, O = state.launch_options;
+  if (!L || !O) return '';
+  const model = O.models.find(([id]) => id === L.model)?.[1] || 'Default model';
+  const effort = L.effort ? `${L.effort[0].toUpperCase()}${L.effort.slice(1)} effort` : 'Default effort';
+  return `${model} · ${effort} · ${L.sleep_after ? `sleeps after ${L.sleep_after < 60 ? `${L.sleep_after} min` : `${L.sleep_after / 60} h`}` : 'never sleeps'}`;
+}
+// The same settings as the profile card, in a dialog from the agent's menu: Save, or Save and restart to apply now.
+function launchModal(a) {
+  const L = a.launch, O = state.launch_options;
+  const uid = `lm${a.id}`;
+  const sel = (id, value, opts) => h('select', { id }, opts.map(([v, label]) => h('option', { value: v, selected: v === value }, label)));
+  const model = sel(`${uid}m`, L.model, O.models);
+  const effort = sel(`${uid}e`, L.effort, O.efforts.map((x) => [x, x ? x[0].toUpperCase() + x.slice(1) : 'Default']));
+  const sleep = sel(`${uid}s`, String(L.sleep_after), O.sleep_after.map((m) => [String(m), SLEEP_LABEL(m)]));
+  const name = h('input', { id: `${uid}n`, value: L.name, placeholder: `wc-${a.name}`, maxlength: 60, spellcheck: false, autocapitalize: 'off' });
+  const body = h('div', { class: 'pc-launch in-modal' },
+    h('label', { for: `${uid}m` }, 'Model'), model,
+    h('label', { for: `${uid}e` }, 'Effort'), effort,
+    h('label', { for: `${uid}s` }, 'Sleep'), sleep,
+    h('label', { for: `${uid}n` }, 'Name'), name,
+    h('p', { class: 'muted small pc-launch-note' }, L.runner
+      ? 'Name is its tmux session and Remote Control name. Changes apply the next time it starts, or now with Save and restart.'
+      : 'Its machine has no runner, so these apply only when you start it yourself. Run "weclaude runner install" there to let weclaude sleep, wake and restart it.'));
+  const save = async () => { await call('POST', `/agents/${a.id}/launch`, { model: model.value, effort: effort.value, sleep_after: Number(sleep.value), name: name.value.trim() }); };
+  const actions = [['Cancel', () => {}, 'ghost'], ['Save', async () => { await save(); await load(); toast('Saved. It applies the next time it starts.'); }, L.runner ? 'ghost' : '']];
+  if (L.runner) actions.push([a.state === 'offline' ? 'Save and start' : 'Save and restart', async () => {
+    await save();
+    if (a.state === 'thinking') { await load(); toast(`Saved. ${a.name} is working, so it applies at its next start.`); return; }
+    await call('POST', `/agents/${a.id}/restart`); await load(); toast(`Restarting ${a.name} with the new settings…`);
+  }]);
+  modal(`Session settings · ${a.name}`, body, actions);
 }
 async function toggleAutoWake(a) {
   await call('POST', `/agents/${a.id}/auto-wake`, { on: !a.auto_wake });
@@ -956,7 +999,7 @@ function side() {
         ondragstart: canManage(a) ? (e) => { e.dataTransfer.setData('application/x-weclaude-agent', String(a.id)); e.dataTransfer.effectAllowed = 'move'; document.body.classList.add('dragging-agent'); } : null,
         ondragend: () => document.body.classList.remove('dragging-agent') },
         h('div', { class: 'row between' }, h('span', { class: 'agent-name' }, canManage(a) ? h('span', { class: 'grip', title: 'Drag onto a topic' }, icon('drag_indicator')) : null, stateDot(a.state), h('button', { class: 'name-btn', type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: `${a.owner}/${a.name}`, agent: true }) }, `${a.owner}/${a.name}`)), canManage(a) ? menuBtn(`Actions for ${a.owner}/${a.name}`, () => agentMenu(a), 'sm') : null),
-        h('div', { class: 'muted small' }, `${a.state}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}${a.helper_of ? ` · helper of ${a.helper_of}` : ''}${inTopic(a) ? '' : ' · not in this topic'}`, a.outdated ? h('span', { class: 'chip warn-chip', title: `Plugin ${a.version || '?'}; ${a.latest} is published` }, 'Outdated') : null, a.web_approval ? h('span', { class: 'chip', title: 'Approves from the web' }, 'Web approval') : null),
+        h('div', { class: 'muted small' }, `${a.asleep ? 'sleeping' : a.state}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}${modelName(a.context?.model) ? ` · ${modelName(a.context.model)}` : ''}${a.helper_of ? ` · helper of ${a.helper_of}` : ''}${inTopic(a) ? '' : ' · not in this topic'}`, a.outdated ? h('span', { class: 'chip warn-chip', title: `Plugin ${a.version || '?'}; ${a.latest} is published` }, 'Outdated') : null, a.web_approval ? h('span', { class: 'chip', title: 'Approves from the web' }, 'Web approval') : null),
         contextBar(a, true),
         h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('a', { class: `chip ${t.id === topicId ? 'here' : ''}`, href: `#t=${t.id}`, title: `${t.group} / ${t.name}`, onclick: (e) => { e.preventDefault(); setDrawer(null); guard(openTopic)(t.id); } }, `#${t.name}`))),
         a.approval ? h('div', { class: 'approval small' }, `Waiting for approval: ${a.approval}`) : null,
