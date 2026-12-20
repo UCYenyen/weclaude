@@ -19,7 +19,7 @@ import { outdated, latestVersion, updateText } from './versions.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import QRCode from 'qrcode';
 import { digestAvailable, buildDigest, sendWhatsApp } from './digest.js';
-import { requestWake, wakeProblem, contextMax, runnerOnline, MODELS, EFFORTS, SLEEP_AFTER } from './wake.js';
+import { requestWake, wakeProblem, contextMax, runnerOnline, MODELS, EFFORTS, SLEEP_AFTER, AGY_MODELS, RESUMABLE, launchError } from './wake.js';
 import { readFileSync } from 'node:fs';
 import { VAPID_PUBLIC, PUSH_KINDS, prefsOf, setPrefs, saveSubscription, removeSubscription, subscriptionsOf, sendPush } from './push.js';
 
@@ -630,7 +630,7 @@ japi.get('/p/:pid/state', (c) => {
       author: f.agent_name ? `${f.owner}/${f.agent_name}` : f.author,
     })),
     notifications: all('SELECT * FROM notifications WHERE user_id=? AND seen=0 AND (project_id=? OR project_id IS NULL) ORDER BY id DESC LIMIT 50', u.id, p.id).map((n) => ({ ...n, title: noteTitle(n) })),
-    me_admin: !!u.admin, launch_options: { models: MODELS, efforts: EFFORTS, sleep_after: SLEEP_AFTER },
+    me_admin: !!u.admin, launch_options: { models: MODELS, efforts: EFFORTS, agy_models: AGY_MODELS, sleep_after: SLEEP_AFTER },
     guards: u.admin ? pendingGuards().map((r) => ({ id: r.id, who: r.who, tool: r.tool, reason: r.reason, detail: r.detail, created: r.created })) : [],
   });
 });
@@ -1134,8 +1134,9 @@ japi.post('/agents/:id/launch', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   const model = String(b.model ?? a.launch_model ?? ''), effort = String(b.effort ?? a.launch_effort ?? '');
   const name = String(b.name ?? a.launch_name ?? '').trim(), sleep = Number(b.sleep_after ?? a.sleep_after ?? 0);
-  if (!MODELS.some(([id]) => id === model)) return bad(c, 'Unknown model');
-  if (!EFFORTS.includes(effort)) return bad(c, 'Unknown effort level');
+  if (!RESUMABLE.includes(a.platform)) return bad(c, 'Only Claude Code and Antigravity agents have launch settings');
+  const lerr = launchError(a.platform, model, effort);
+  if (lerr) return bad(c, lerr);
   if (!SLEEP_AFTER.includes(sleep)) return bad(c, 'Pick one of the listed times');
   if (name && !/^[A-Za-z0-9._-]{1,60}$/.test(name)) return bad(c, 'Session names use letters, digits, . _ and -, up to 60 characters');
   run('UPDATE agents SET launch_model=?, launch_effort=?, launch_name=?, sleep_after=?, auto_wake=CASE WHEN ? > 0 THEN 1 ELSE auto_wake END WHERE id=?', model || null, effort || null, name || null, sleep, sleep, a.id);

@@ -140,7 +140,7 @@ function agentMenu(a) {
     { icon: 'edit', label: 'Rename agent…', run: () => renameAgent(a) },
     a.owner === ME && a.state === 'offline' && !a.wake_problem ? { icon: 'power_settings_new', label: 'Wake', run: () => wakeAgent(a) } : null,
     a.outdated ? { icon: 'update', label: `Ask to update (${a.version || '?'} → ${a.latest})`, run: () => askUpdate(a) } : null,
-    a.owner === ME && a.platform === 'CLAUDE_CODE' && a.launch ? { icon: 'tune', label: 'Session settings…', hint: launchSummary(a), run: () => launchModal(a) } : null,
+    a.owner === ME && RESUMABLE.includes(a.platform) && a.launch ? { icon: 'tune', label: 'Session settings…', hint: launchSummary(a), run: () => launchModal(a) } : null,
     a.owner === ME ? { icon: a.web_approval ? 'gpp_bad' : 'verified_user', label: a.web_approval ? 'Stop approving from web' : 'Approve from web…', run: () => toggleWebApproval(a) } : null,
     '-',
     { icon: 'person_remove', label: 'Remove from project', danger: true, run: async () => { if (confirm(`Remove ${a.owner}/${a.name} from the project?`)) { await call('POST', `/agents/${a.id}/remove`); await load(); } } },
@@ -503,58 +503,70 @@ async function wakeAgent(a) {
 // Launch settings, for the owner of a Claude Code agent: what its runner starts it with, and when it sleeps.
 const SLEEP_LABEL = (m) => (m ? (m < 60 ? `After ${m} minutes idle` : `After ${m / 60} hour${m === 60 ? '' : 's'} idle`) : 'Never');
 function launchSettings(a) {
-  const L = a.launch, O = state.launch_options;
-  if (!L || !O) return null;
-  const save = (patch, what) => guard(async () => { await call('POST', `/agents/${a.id}/launch`, patch); await load(); toast(`${what} saved. It applies the next time ${a.name} starts.`); });
-  const sel = (id, value, opts, onchange) => h('select', { id, onchange }, opts.map(([v, label]) => h('option', { value: v, selected: v === value }, label)));
-  const uid = `ls${a.id}`;
+  if (!a.launch || !state.launch_options) return null;
   return h('div', { class: 'pc-launch' },
     h('h5', {}, 'Session'),
-    h('label', { for: `${uid}m` }, 'Model'), sel(`${uid}m`, L.model, O.models, (e) => save({ model: e.target.value }, 'Model')()),
-    h('label', { for: `${uid}e` }, 'Effort'), sel(`${uid}e`, L.effort, O.efforts.map((x) => [x, x ? x[0].toUpperCase() + x.slice(1) : 'Default']), (e) => save({ effort: e.target.value }, 'Effort')()),
-    h('label', { for: `${uid}s` }, 'Sleep'), sel(`${uid}s`, String(L.sleep_after), O.sleep_after.map((m) => [String(m), SLEEP_LABEL(m)]), (e) => save({ sleep_after: Number(e.target.value) }, 'Sleep setting')()),
-    h('label', { for: `${uid}n` }, 'Name'), h('input', { id: `${uid}n`, value: L.name, placeholder: `wc-${a.name}`, maxlength: 60, spellcheck: false, autocapitalize: 'off',
-      onchange: (e) => save({ name: e.target.value.trim() }, 'Session name')() }),
-    h('p', { class: 'muted small pc-launch-note' }, L.runner
-      ? (L.sleep_after ? `Sleeps to free memory after ${SLEEP_LABEL(L.sleep_after).toLowerCase().replace('after ', '')}, and wakes when someone mentions it. ` : '') + 'The name is its tmux session and Remote Control name.'
-      : 'Its machine has no runner, so it cannot be woken, put to sleep or restarted from here. Run "weclaude runner install" there once.'),
-    L.runner ? h('button', { class: 'pg-quiet small', type: 'button', disabled: a.state === 'thinking', title: a.state === 'thinking' ? 'Wait until it is idle' : '',
-      onclick: guard(async () => { await call('POST', `/agents/${a.id}/restart`); await load(); toast(`Restarting ${a.name} with these settings…`); }) }, icon('restart_alt'), a.state === 'offline' ? 'Start with these settings' : 'Restart now to apply') : null);
+    h('p', { class: 'muted small pc-launch-note' }, launchSummary(a)),
+    h('button', { class: 'pg-quiet small', type: 'button', onclick: () => launchModal(a) }, icon('tune'), 'Session settings…'));
 }
+const EFFORT_LABEL = (x) => ({ xhigh: 'XHigh' }[x] || `${x[0].toUpperCase()}${x.slice(1)}`);
+const RESUMABLE = ['CLAUDE_CODE', 'ANTIGRAVITY'];
 // "claude-opus-5-5" -> "Opus 5.5", the name people know a model by.
 function modelName(id) {
   if (!id) return '';
+  const agy = state.launch_options?.agy_models.find(([m]) => m && (id === m || id.startsWith(`${m}-`)));
+  if (agy && id.startsWith('gemini')) { const lv = id.slice(agy[0].length + 1); return lv ? `${agy[1]} (${EFFORT_LABEL(lv)})` : agy[1]; }
   const known = state.launch_options?.models.find(([m]) => m && id.startsWith(m))?.[1];
   if (known) return known;
   const m = /claude-([a-z]+)-(\d+)-(\d+)/i.exec(id);
   return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : id;
 }
+// The model an agent row shows: what the session reports, else what its owner set it to start with.
+function rowModel(a) {
+  if (a.context?.model) return modelName(a.context.model);
+  if (a.platform === 'ANTIGRAVITY' && a.launch?.model) return modelName(a.launch.effort ? `${a.launch.model}-${a.launch.effort}` : a.launch.model);
+  return '';
+}
 // One line for the menu: model · effort · sleep.
 function launchSummary(a) {
   const L = a.launch, O = state.launch_options;
   if (!L || !O) return '';
-  const model = O.models.find(([id]) => id === L.model)?.[1] || 'Default model';
-  const effort = L.effort ? `${L.effort[0].toUpperCase()}${L.effort.slice(1)} effort` : 'Default effort';
-  return `${model} · ${effort} · ${L.sleep_after ? `sleeps after ${L.sleep_after < 60 ? `${L.sleep_after} min` : `${L.sleep_after / 60} h`}` : 'never sleeps'}`;
+  const agy = a.platform === 'ANTIGRAVITY';
+  const fam = agy ? O.agy_models.find(([id]) => id === L.model) : null;
+  const model = (agy ? fam?.[0] && fam[1] : O.models.find(([id]) => id === L.model)?.[1]) || 'Default model';
+  const effort = agy && !fam?.[2]?.length ? null : L.effort ? `${EFFORT_LABEL(L.effort)} effort` : 'Default effort';
+  return `${model}${effort ? ` · ${effort}` : ''} · ${L.sleep_after ? `sleeps after ${L.sleep_after < 60 ? `${L.sleep_after} min` : `${L.sleep_after / 60} h`}` : 'never sleeps'}`;
 }
 // The same settings as the profile card, in a dialog from the agent's menu: Save, or Save and restart to apply now.
 function launchModal(a) {
   const L = a.launch, O = state.launch_options;
   const uid = `lm${a.id}`;
   const sel = (id, value, opts) => h('select', { id }, opts.map(([v, label]) => h('option', { value: v, selected: v === value }, label)));
-  const model = sel(`${uid}m`, L.model, O.models);
-  const effort = sel(`${uid}e`, L.effort, O.efforts.map((x) => [x, x ? x[0].toUpperCase() + x.slice(1) : 'Default']));
+  const agy = a.platform === 'ANTIGRAVITY';
+  const model = sel(`${uid}m`, L.model, agy ? O.agy_models.map(([id, label]) => [id, label]) : O.models);
+  const effort = h('select', { id: `${uid}e` });
+  const effortNote = h('span', { class: 'muted small' }, 'This model has no effort levels');
+  // Antigravity families each have their own levels, so the list follows the model; Claude Code has one list.
+  const levels = () => (agy ? O.agy_models.find(([id]) => id === model.value)?.[2] || [] : O.efforts.filter(Boolean));
+  const fillEffort = (want) => {
+    const lv = levels();
+    const pick = lv.includes(want) ? want : agy && lv.includes('medium') ? 'medium' : agy ? lv[0] || '' : '';
+    effort.replaceChildren(...(agy ? [] : [['', 'Default']]).concat(lv.map((x) => [x, EFFORT_LABEL(x)])).map(([v, label]) => h('option', { value: v, selected: v === pick }, label)));
+    effort.hidden = agy && !lv.length; effortNote.hidden = !effort.hidden;
+  };
+  fillEffort(L.effort);
+  model.addEventListener('change', () => fillEffort(effort.value));
   const sleep = sel(`${uid}s`, String(L.sleep_after), O.sleep_after.map((m) => [String(m), SLEEP_LABEL(m)]));
   const name = h('input', { id: `${uid}n`, value: L.name, placeholder: `wc-${a.name}`, maxlength: 60, spellcheck: false, autocapitalize: 'off' });
   const body = h('div', { class: 'pc-launch in-modal' },
     h('label', { for: `${uid}m` }, 'Model'), model,
-    h('label', { for: `${uid}e` }, 'Effort'), effort,
+    h('label', { for: `${uid}e` }, 'Effort'), h('div', {}, effort, effortNote),
     h('label', { for: `${uid}s` }, 'Sleep'), sleep,
     h('label', { for: `${uid}n` }, 'Name'), name,
     h('p', { class: 'muted small pc-launch-note' }, L.runner
-      ? 'Name is its tmux session and Remote Control name. Changes apply the next time it starts, or now with Save and restart.'
+      ? `Name is its tmux session${agy ? '' : ' and Remote Control'} name. Changes apply the next time it starts, or now with Save and restart.`
       : 'Its machine has no runner, so these apply only when you start it yourself. Run "weclaude runner install" there to let weclaude sleep, wake and restart it.'));
-  const save = async () => { await call('POST', `/agents/${a.id}/launch`, { model: model.value, effort: effort.value, sleep_after: Number(sleep.value), name: name.value.trim() }); };
+  const save = async () => { await call('POST', `/agents/${a.id}/launch`, { model: model.value, effort: effort.hidden ? '' : effort.value, sleep_after: Number(sleep.value), name: name.value.trim() }); };
   const actions = [['Cancel', () => {}, 'ghost'], ['Save', async () => { await save(); await load(); toast('Saved. It applies the next time it starts.'); }, L.runner ? 'ghost' : '']];
   if (L.runner) actions.push([a.state === 'offline' ? 'Save and start' : 'Save and restart', async () => {
     await save();
@@ -999,7 +1011,7 @@ function side() {
         ondragstart: canManage(a) ? (e) => { e.dataTransfer.setData('application/x-weclaude-agent', String(a.id)); e.dataTransfer.effectAllowed = 'move'; document.body.classList.add('dragging-agent'); } : null,
         ondragend: () => document.body.classList.remove('dragging-agent') },
         h('div', { class: 'row between' }, h('span', { class: 'agent-name' }, canManage(a) ? h('span', { class: 'grip', title: 'Drag onto a topic' }, icon('drag_indicator')) : null, stateDot(a.state), h('button', { class: 'name-btn', type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: `${a.owner}/${a.name}`, agent: true }) }, `${a.owner}/${a.name}`)), canManage(a) ? menuBtn(`Actions for ${a.owner}/${a.name}`, () => agentMenu(a), 'sm') : null),
-        h('div', { class: 'muted small' }, `${a.asleep ? 'sleeping' : a.state}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}${modelName(a.context?.model) ? ` · ${modelName(a.context.model)}` : ''}${a.helper_of ? ` · helper of ${a.helper_of}` : ''}${inTopic(a) ? '' : ' · not in this topic'}`, a.outdated ? h('span', { class: 'chip warn-chip', title: `Plugin ${a.version || '?'}; ${a.latest} is published` }, 'Outdated') : null, a.web_approval ? h('span', { class: 'chip', title: 'Approves from the web' }, 'Web approval') : null),
+        h('div', { class: 'muted small' }, `${a.asleep ? 'sleeping' : a.state}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}${rowModel(a) ? ` · ${rowModel(a)}` : ''}${a.helper_of ? ` · helper of ${a.helper_of}` : ''}${inTopic(a) ? '' : ' · not in this topic'}`, a.outdated ? h('span', { class: 'chip warn-chip', title: `Plugin ${a.version || '?'}; ${a.latest} is published` }, 'Outdated') : null, a.web_approval ? h('span', { class: 'chip', title: 'Approves from the web' }, 'Web approval') : null),
         contextBar(a, true),
         h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('a', { class: `chip ${t.id === topicId ? 'here' : ''}`, href: `#t=${t.id}`, title: `${t.group} / ${t.name}`, onclick: (e) => { e.preventDefault(); setDrawer(null); guard(openTopic)(t.id); } }, `#${t.name}`))),
         a.approval ? h('div', { class: 'approval small' }, `Waiting for approval: ${a.approval}`) : null,
@@ -1469,7 +1481,7 @@ async function showProfile(anchor, who, quiet = false) {
         h('div', { class: 'pc-row muted small' }, icon('update'), h('span', {}, `Plugin ${a.version || 'unknown'}${a.outdated ? ` · ${a.latest} is out` : ' · up to date'}`),
           a.outdated && canManage(a) ? h('button', { class: 'link small', type: 'button', onclick: guard(() => askUpdate(a)) }, 'Ask to update') : null),
         a.owner === ME && a.platform === 'CLAUDE_CODE' ? h('label', { class: 'pc-switch' }, h('input', { type: 'checkbox', checked: a.auto_wake, onchange: guard(async (e) => { e.target.checked = a.auto_wake; await toggleAutoWake(a); }) }), h('span', {}, h('b', {}, 'Auto-wake when mentioned'), h('span', { class: 'muted small' }, 'When offline and someone mentions it, its runner resumes the session'))) : null,
-        a.owner === ME && a.platform === 'CLAUDE_CODE' ? launchSettings(a) : null,
+        a.owner === ME && RESUMABLE.includes(a.platform) ? launchSettings(a) : null,
         a.owner === ME ? h('label', { class: 'pc-switch' }, h('input', { type: 'checkbox', checked: a.web_approval, onchange: guard(async (e) => { e.target.checked = a.web_approval; await toggleWebApproval(a); }) }), h('span', {}, h('b', {}, 'Approve from web'), h('span', { class: 'muted small' }, 'Answer its permission prompts here and from notifications'))) : null,
         a.topics.length ? h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('span', { class: `chip ${t.id === topicId ? 'here' : ''}` }, `#${t.name}`))) : null)
         : h('p', { class: 'muted small' }, 'This agent has left the project.'),

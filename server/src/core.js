@@ -335,7 +335,7 @@ export function roundInfo(topicId) {
 // its machine's runner once it has been idle that long. Auto-wake brings it back when someone mentions it.
 setInterval(() => {
   for (const a of all(`SELECT a.*, u.username AS owner FROM agents a JOIN users u ON u.id=a.user_id
-      WHERE a.active=1 AND a.sleep_after>0 AND a.auto_wake=1 AND a.platform='CLAUDE_CODE' AND IFNULL(a.asleep,0)=0 AND a.state='idle' AND a.approval IS NULL AND a.state_at<?`, now() - 15 * 60 * 1000)) {
+      WHERE a.active=1 AND a.sleep_after>0 AND a.auto_wake=1 AND a.platform IN ('CLAUDE_CODE','ANTIGRAVITY') AND IFNULL(a.asleep,0)=0 AND a.state='idle' AND a.approval IS NULL AND a.state_at<?`, now() - 15 * 60 * 1000)) {
     if (now() - a.state_at < a.sleep_after * 60 * 1000 || agentState(a) !== 'idle' || wakeProblem(a)) continue;
     if (get("SELECT 1 FROM approvals WHERE agent_id=? AND decided IS NULL AND created>?", a.id, now() - 10 * 60 * 1000)) continue;
     requestWake(a, null, `idle for ${Math.round((now() - a.state_at) / 60000)} minutes`, 'sleep');

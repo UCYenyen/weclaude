@@ -6,7 +6,7 @@ const bus = new EventEmitter(); bus.setMaxListeners(0);
 export const RUNNER_FRESH_MS = 90 * 1000;
 export const runnerOnline = (deviceId) => { const d = deviceId && get('SELECT runner_seen FROM devices WHERE id=?', deviceId); return !!(d?.runner_seen && now() - d.runner_seen < RUNNER_FRESH_MS); };
 export function wakeProblem(a) {
-  if (a.platform && a.platform !== 'CLAUDE_CODE') return 'Only Claude Code agents can be woken from here.';
+  if (a.platform && !RESUMABLE.includes(a.platform)) return 'Only Claude Code and Antigravity agents can be woken from here.';
   if (!a.session || !a.cwd || !a.device_id) return 'This agent joined with an older plugin. Start its session by hand once; after that it can be woken from here.';
   if (!runnerOnline(a.device_id)) return 'The machine this agent runs on has no runner. Run "weclaude runner install" there once.';
   return null;
@@ -14,6 +14,34 @@ export function wakeProblem(a) {
 // Launch settings the owner picks on the web; the runner starts the session with them.
 export const MODELS = [['', 'Default'], ['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-haiku-5-5', 'Haiku 5.5'], ['claude-fable-5-2', 'Fable 5.2']];
 export const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
+// Antigravity names a model and its effort together ("gemini-4-neon-high"), and each family has its own levels
+// (from `agy models`). The owner picks a family and a level; the runner passes "<family>-<level>".
+export const AGY_MODELS = [['', 'Default', []],
+  ['gemini-4-neon', 'Gemini Neon', ['low', 'medium', 'high', 'xhigh']], ['gemini-4-carbon', 'Gemini Carbon', ['low', 'medium', 'high']],
+  ['gemini-helium', 'Gemini Helium', ['low', 'medium', 'high', 'xhigh']], ['gemini-4-hydrogen', 'Gemini Hydrogen', ['low', 'medium', 'high', 'xhigh']],
+  ['gemini-pro-orchestrator-neon', 'Orchestrator (Neon)', []], ['gemini-pro-orchestrator', 'Orchestrator (Carbon)', []],
+  ['claude-opus-5-5', 'Claude Opus 5.5', ['low', 'medium', 'high']], ['claude-sonnet-5-5', 'Claude Sonnet 5.5', ['low', 'medium', 'high']]];
+export const RESUMABLE = ['CLAUDE_CODE', 'ANTIGRAVITY'];
+// Checks a model and effort for the agent's platform; returns an error, or null.
+export function launchError(platform, model, effort) {
+  if (platform === 'ANTIGRAVITY') {
+    const f = AGY_MODELS.find(([id]) => id === model);
+    if (!f) return 'Unknown Antigravity model';
+    if (effort && !f[2].includes(effort)) return `${f[1]} has no ${effort} effort`;
+    return null;
+  }
+  if (!MODELS.some(([id]) => id === model)) return 'Unknown model';
+  if (!EFFORTS.includes(effort)) return 'Unknown effort level';
+  return null;
+}
+// What the runner passes as --model (and --effort, Claude Code only).
+export function launchArgs(a) {
+  if (a.platform !== 'ANTIGRAVITY') return { model: a.launch_model || '', effort: a.launch_effort || '' };
+  const f = AGY_MODELS.find(([id]) => id === a.launch_model);
+  if (!f || !f[0]) return { model: '', effort: '' };
+  const level = f[2].length ? (f[2].includes(a.launch_effort) ? a.launch_effort : f[2].includes('medium') ? 'medium' : f[2][0]) : '';
+  return { model: level ? `${f[0]}-${level}` : f[0], effort: '' };
+}
 export const SLEEP_AFTER = [0, 15, 30, 60, 120, 240];
 // kind: 'wake' resumes the session, 'sleep' stops an idle one, 'restart' does both so new settings apply.
 export function requestWake(a, byUser, reason, kind = 'wake') {

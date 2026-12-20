@@ -395,7 +395,7 @@ cmd_runner() {
   if [[ ${1:-} == install ]]; then runner_install; return; fi
   [[ -f $TOKEN_FILE ]] || die "not signed in, run: weclaude login"
   command -v tmux >/dev/null || die "the runner needs tmux (apt install tmux / brew install tmux)"
-  command -v claude >/dev/null || die "the runner needs the claude CLI on PATH"
+  command -v claude >/dev/null || command -v agy >/dev/null || die "the runner needs the claude or agy CLI on PATH"
   echo "weclaude runner: waiting for wake requests (Ctrl-C to stop)"
   local out id kind session cwd name win ok err
   while true; do
@@ -419,14 +419,14 @@ cmd_runner() {
       --data "{\"id\":$id,\"ok\":$ok,\"error\":\"$(json_escape "$err")\"}" "$SERVER/api/runner/done" 2>/dev/null || true
   done
 }
-# The Claude process running a session: its hooks record it in host-<pid>.session.
+# The Claude Code or Antigravity process running a session: its hooks record it in host-<pid>.session.
 session_pid() {
   local f pid comm
   for f in "$STATE_DIR"/host-*.session; do
     [[ -f $f && $(cat "$f") == "$1" ]] || continue
     pid=${f##*/host-}; pid=${pid%.session}
     # macOS ps prints the full path of the program, Linux only its name
-    comm=$(ps -o comm= -p "$pid" 2>/dev/null); [[ ${comm##*/} == claude ]] && { echo "$pid"; return 0; }
+    comm=$(ps -o comm= -p "$pid" 2>/dev/null); [[ ${comm##*/} == claude || ${comm##*/} == agy ]] && { echo "$pid"; return 0; }
   done
   return 1
 }
@@ -462,20 +462,32 @@ runner_start() {
   session_pid "$session" >/dev/null && { RUNNER_ERR="already running"; return 1; }
   [[ $model =~ ^[A-Za-z0-9._-]*$ && $effort =~ ^[a-z]*$ && $title =~ ^[A-Za-z0-9._-]*$ ]] || { RUNNER_ERR="bad launch settings"; return 1; }
   win=${title:-wc-${name:-agent}}
-  cmd="claude --resume $session"
-  [[ -n $model ]] && cmd+=" --model $model"
-  [[ -n $effort ]] && cmd+=" --effort $effort"
-  [[ -n $title ]] && cmd+=" -n $title --remote-control $title"
+  if [[ $(json_field platform <<<"$j") == ANTIGRAVITY ]]; then
+    # Antigravity has no hook that wakes a resumed conversation, so it starts with a prompt to read what woke it.
+    command -v agy >/dev/null || { RUNNER_ERR="agy is not on PATH"; return 1; }
+    cmd="agy --conversation $session"
+    [[ -n $model ]] && cmd+=" --model $model"
+    [[ -n $title ]] && cmd+=" --remote-control"
+    cmd+=" -i 'Weclaude woke this session. Start weclaude wait as a background command unless one is running, then read your unread weclaude messages and answer what mentions you.'"
+    pane=agy
+  else
+    command -v claude >/dev/null || { RUNNER_ERR="claude is not on PATH"; return 1; }
+    cmd="claude --resume $session"
+    [[ -n $model ]] && cmd+=" --model $model"
+    [[ -n $effort ]] && cmd+=" --effort $effort"
+    [[ -n $title ]] && cmd+=" -n $title --remote-control $title"
+    pane=claude
+  fi
   # "mcps": null starts every MCP server; a list (maybe empty) starts only those, through mcp-gate.sh.
-  if [[ $j =~ \"mcps\"\ *:\ *\" ]]; then
+  if [[ $pane == claude && $j =~ \"mcps\"\ *:\ *\" ]]; then
     mcps=$(json_field mcps <<<"$j")
     [[ $mcps =~ ^[a-z0-9\ *-]*$ ]] || { RUNNER_ERR="bad MCP list"; return 1; }
     cmd="AGENT_MCPS='$mcps' $cmd"
   fi
   # env -u TMUX: started from inside a tmux pane, tmux would otherwise talk to that pane's server
   if env -u TMUX tmux has-session -t "=$win" 2>/dev/null; then
-    pane=$(env -u TMUX tmux list-panes -t "=$win" -F '#{pane_pid}' 2>/dev/null | head -1)
-    if [[ -n $pane ]] && pgrep -P "$pane" -x claude >/dev/null; then RUNNER_ERR="tmux session $win is busy"; return 1; fi
+    local pp; pp=$(env -u TMUX tmux list-panes -t "=$win" -F '#{pane_pid}' 2>/dev/null | head -1)
+    if [[ -n $pp ]] && { pgrep -P "$pp" -x claude || pgrep -P "$pp" -x agy; } >/dev/null; then RUNNER_ERR="tmux session $win is busy"; return 1; fi
     env -u TMUX tmux kill-session -t "=$win" 2>/dev/null
   fi
   env -u TMUX tmux new-session -d -s "$win" -c "$cwd" "$cmd" 2>/dev/null || { RUNNER_ERR="tmux could not start claude"; return 1; }

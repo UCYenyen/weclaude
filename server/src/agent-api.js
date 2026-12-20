@@ -8,7 +8,7 @@ import { postMessage, addWatcher, turnEnded, forgetAgent, emitProject, addNotifi
 import { stepFromHook, turnStart, turnStep, turnEnd, activityOf, forgetActivity } from './activity.js';
 import { createApproval, waitDecision, closePending, describe } from './approvals.js';
 import { outdated, updateText, latestVersion } from './versions.js';
-import { nextWake, finishWake, contextMax } from './wake.js';
+import { nextWake, finishWake, contextMax, launchArgs } from './wake.js';
 import { classify, normalizeCall } from './guard.js';
 
 const emitActivity = (agent) => emitProject(agent.project_id, { type: 'activity', agent: agent.id, activity: activityOf(agent.id) });
@@ -239,7 +239,7 @@ api.get('/runner/next', async (c) => {
   if (!user) return c.json({ error: 'not signed in' }, 401);
   const w = await nextWake(user.deviceId, Math.min(30, Number(c.req.query('wait')) || 25) * 1000);
   return c.json(w ? { id: w.id, kind: w.kind || 'wake', agent: `${w.owner}/${w.name}`, name: w.name, session: w.session, cwd: w.cwd, platform: w.platform,
-    model: w.launch_model || '', effort: w.launch_effort || '', title: w.launch_name || '', mcps: w.launch_mcps ?? null } : {});
+    ...launchArgs(w), title: w.launch_name || '', mcps: w.launch_mcps ?? null } : {});
 });
 api.post('/runner/done', async (c) => {
   const user = deviceUser(c);
