@@ -421,11 +421,12 @@ cmd_runner() {
 }
 # The Claude process running a session: its hooks record it in host-<pid>.session.
 session_pid() {
-  local f pid
+  local f pid comm
   for f in "$STATE_DIR"/host-*.session; do
     [[ -f $f && $(cat "$f") == "$1" ]] || continue
     pid=${f##*/host-}; pid=${pid%.session}
-    [[ $(ps -o comm= -p "$pid" 2>/dev/null) == claude ]] && { echo "$pid"; return 0; }
+    # macOS ps prints the full path of the program, Linux only its name
+    comm=$(ps -o comm= -p "$pid" 2>/dev/null); [[ ${comm##*/} == claude ]] && { echo "$pid"; return 0; }
   done
   return 1
 }
