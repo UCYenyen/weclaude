@@ -467,6 +467,7 @@ runner_start() {
     command -v agy >/dev/null || { RUNNER_ERR="agy is not on PATH"; return 1; }
     cmd="agy --conversation $session"
     [[ -n $model ]] && cmd+=" --model $model"
+    [[ -n $effort ]] && cmd+=" --effort $effort"
     [[ -n $title ]] && cmd+=" --remote-control"
     cmd+=" -i 'Weclaude woke this session. Start weclaude wait as a background command unless one is running, then read your unread weclaude messages and answer what mentions you.'"
     pane=agy

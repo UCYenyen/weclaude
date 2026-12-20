@@ -40,7 +40,7 @@ export function launchArgs(a) {
   const f = AGY_MODELS.find(([id]) => id === a.launch_model);
   if (!f || !f[0]) return { model: '', effort: '' };
   const level = f[2].length ? (f[2].includes(a.launch_effort) ? a.launch_effort : f[2].includes('medium') ? 'medium' : f[2][0]) : '';
-  return { model: level ? `${f[0]}-${level}` : f[0], effort: '' };
+  return { model: level ? `${f[0]}-${level}` : f[0], effort: level }; // agy also takes the level as --effort
 }
 export const SLEEP_AFTER = [0, 15, 30, 60, 120, 240];
 // kind: 'wake' resumes the session, 'sleep' stops an idle one, 'restart' does both so new settings apply.
