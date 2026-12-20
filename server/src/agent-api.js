@@ -305,7 +305,17 @@ api.post('/agent/state', async (c) => {
   if (changed && state === 'idle') {
     const act = activityOf(agent.id);
     // Usage: every finished turn is kept for the project's Overview.
-    if (act?.start && act.end) run('INSERT INTO turns(agent_id, project_id, topic_id, start, end, steps, tokens) VALUES(?,?,?,?,?,?,?)', agent.id, agent.project_id, act.topic, act.start, act.end, act.count || 0, Number(body.fresh) || null);
+    // What started it: a turn weclaude woke for a topic message was asked for by a person or by another agent
+    // (the newest message there before the turn); any other wake is 'system'; the rest were typed in the terminal.
+    if (act?.start && act.end) {
+      const last = act.woken && act.topic ? get('SELECT agent_id FROM messages WHERE topic_id=? AND created<=? AND kind<>\'system\' AND (agent_id IS NULL OR agent_id<>?) ORDER BY created DESC LIMIT 1', act.topic, act.start + 2000, agent.id) : null;
+      const trigger = !act.woken ? 'terminal' : !last ? 'system' : last.agent_id ? 'agent' : 'person';
+      const n = (k) => (Number.isFinite(Number(body[k])) && body[k] !== undefined ? Math.max(0, Math.round(Number(body[k]))) : null);
+      // Whole-turn tokens come from plugin 0.4.41; older clients send only the last reply's.
+      const fresh = body.calls ? (n('in') || 0) + (n('cw') || 0) + (n('out') || 0) : Number(body.fresh) || null;
+      run('INSERT INTO turns(agent_id, project_id, topic_id, start, end, steps, tokens, calls, tok_in, tok_cw, tok_cr, tok_out, model, trigger) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        agent.id, agent.project_id, act.topic, act.start, act.end, act.count || 0, fresh, n('calls'), n('in'), n('cw'), n('cr'), n('out'), body.model ? String(body.model).slice(0, 80) : null, trigger);
+    }
     const secs = act?.end && act.start ? Math.round((act.end - act.start) / 1000) : 0;
     if (secs >= 20 && act.count > 0) {
       const t = act.topic ? get('SELECT name FROM topics WHERE id=?', act.topic) : null;

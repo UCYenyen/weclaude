@@ -61,10 +61,11 @@ export function stepFromHook(raw) {
 
 const fresh = (t) => t && t.end == null;
 
-export function turnStart(agentId, topicId = null) {
+// woken: the turn began because weclaude delivered a wake, not because someone typed in the agent's terminal.
+export function turnStart(agentId, topicId = null, woken = false) {
   const cur = turns.get(agentId);
-  if (fresh(cur)) { if (topicId && !cur.topic) cur.topic = topicId; return false; }
-  turns.set(agentId, { start: Date.now(), end: null, topic: topicId ?? cur?.topic ?? null, count: 0, steps: [] });
+  if (fresh(cur)) { if (topicId && !cur.topic) cur.topic = topicId; if (woken) cur.woken = true; return false; }
+  turns.set(agentId, { start: Date.now(), end: null, topic: topicId ?? cur?.topic ?? null, woken, count: 0, steps: [] });
   return true;
 }
 export function turnStep(agentId, step) {
@@ -89,7 +90,7 @@ export function turnTopic(agentId, topicId) {
 export function activityOf(agentId) {
   const t = turns.get(agentId);
   if (!t) return null;
-  return { start: t.start, end: t.end, topic: t.topic, count: t.count, steps: t.steps };
+  return { start: t.start, end: t.end, topic: t.topic, woken: !!t.woken, count: t.count, steps: t.steps };
 }
 export const forgetActivity = (agentId) => turns.delete(agentId);
 export const projectOfAgent = (agentId) => get('SELECT project_id FROM agents WHERE id=?', agentId)?.project_id;

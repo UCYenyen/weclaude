@@ -265,6 +265,26 @@ hook_notes() {
   printf '%s}\n' "$out"
 }
 
+# Token use of the transcript since this session's last report, as JSON fields: calls, in, cw (cache writes),
+# cr (cache reads), out. Each API reply is counted once (Claude Code writes one line per content block).
+turn_tokens() {
+  local tp=$1 offf="$STATE_DIR/turnoff-$SESSION" off size
+  off=$(cat "$offf" 2>/dev/null); size=$(wc -c <"$tp" | tr -d ' ')
+  printf '%s' "$size" >"$offf" 2>/dev/null
+  [[ $off =~ ^[0-9]+$ ]] && (( off <= size )) || return 0
+  tail -c +$((off + 1)) "$tp" | awk '
+    /"type":"assistant"/ && /"usage":\{"input_tokens":/ {
+      id = ""; if (match($0, /"id":"msg_[A-Za-z0-9]+"/)) id = substr($0, RSTART, RLENGTH)
+      if (id != "" && (id in seen)) next
+      seen[id] = 1; rest = $0; u = ""
+      while (match(rest, /"usage":\{"input_tokens":[0-9]+,"cache_creation_input_tokens":[0-9]+,"cache_read_input_tokens":[0-9]+,"output_tokens":[0-9]+/)) { u = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH) }
+      if (u == "") next
+      gsub(/[^0-9,]/, "", u); split(u, v, ",")
+      n++; i += v[1]; w += v[2]; r += v[3]; o += v[4]
+    }
+    END { if (n) printf "\"calls\":%d,\"in\":%d,\"cw\":%d,\"cr\":%d,\"out\":%d", n, i, w, r, o }'
+}
+
 cmd_state() {
   local state=${1:?state} session mark input host
   input=$(cat)
@@ -282,6 +302,11 @@ cmd_state() {
   [[ $state == thinking ]] && check_update
   [[ $PLATFORM == CLAUDE_CODE ]] && hook_notes "$(json_field hook_event_name <<<"$input")"
   mark="$STATE_DIR/thinking-$SESSION"
+  # Where this turn starts in the transcript, so its end can add up every API call made in between.
+  if [[ $state == thinking && $PLATFORM == CLAUDE_CODE && ! -f $STATE_DIR/turnoff-$SESSION ]]; then
+    local tp0; tp0=$(json_field transcript_path <<<"$input")
+    [[ -f $tp0 ]] && mkdir -p "$STATE_DIR" && wc -c <"$tp0" | tr -d ' ' >"$STATE_DIR/turnoff-$SESSION"
+  fi
   if [[ $state == thinking ]]; then
     [[ -n $(find "$mark" -mmin -1 2>/dev/null) ]] && return 0
     mkdir -p "$STATE_DIR" && touch "$mark"
@@ -289,17 +314,19 @@ cmd_state() {
     rm -f "$mark"
   fi
   local body="{\"state\":\"$state\"}"
-  # End of a Claude Code turn: the last reply's token use from the transcript, for the context bar on the web.
+  # End of a Claude Code turn: the last reply's token use from the transcript, for the context bar on the web,
+  # and the whole turn's token use (every API call since the last report), for the Usage view.
   if [[ $state == idle && $PLATFORM == CLAUDE_CODE ]]; then
-    local tp line inp cc cr out model
+    local tp line inp cc cr out model sums=""
     tp=$(json_field transcript_path <<<"$input")
     if [[ -f $tp ]]; then
+      sums=$(turn_tokens "$tp")
       line=$(tac "$tp" 2>/dev/null | grep -m1 '"usage"' || true)
       inp=$(sed -nE 's/.*"input_tokens": *([0-9]+).*/\1/p' <<<"$line"); cc=$(sed -nE 's/.*"cache_creation_input_tokens": *([0-9]+).*/\1/p' <<<"$line")
       cr=$(sed -nE 's/.*"cache_read_input_tokens": *([0-9]+).*/\1/p' <<<"$line"); out=$(sed -nE 's/.*"output_tokens": *([0-9]+).*/\1/p' <<<"$line")
       model=$(sed -nE 's/.*"model": *"([^"]*)".*/\1/p' <<<"$line")
       if [[ -n $inp ]]; then
-        body="{\"state\":\"$state\",\"context\":$(( ${inp:-0} + ${cc:-0} + ${cr:-0} + ${out:-0} )),\"fresh\":$(( ${inp:-0} + ${cc:-0} + ${out:-0} )),\"model\":\"$(json_escape "$model")\"}"
+        body="{\"state\":\"$state\",\"context\":$(( ${inp:-0} + ${cc:-0} + ${cr:-0} + ${out:-0} )),\"fresh\":$(( ${inp:-0} + ${cc:-0} + ${out:-0} )),\"model\":\"$(json_escape "$model")\"${sums:+,$sums}}"
       fi
     fi
   fi

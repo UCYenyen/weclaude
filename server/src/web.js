@@ -1337,6 +1337,26 @@ japi.get('/p/:pid/overview', (c) => {
   return c.json({ usage, days, since, recent, wakes: { ...w, saved: w.possible - w.woken }, silent: { turns: s.turns || 0, silent: s.silent || 0, tokens: s.silent_tokens || 0 } });
 });
 
+// ---------- token use: where the tokens go, by agent, by what started the turn, by topic ----------
+// New tokens = input + cache writes + output, counted over every API call of a turn (plugin 0.4.41 and later);
+// cache reads are reported apart because they cost about a tenth as much. Antigravity does not report tokens.
+japi.get('/p/:pid/tokens', (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  const days = Number(c.req.query('days')) === 30 ? 30 : 7, day = 86400000, since = now() - days * day;
+  const NEW = 'COALESCE(t.tok_in,0)+COALESCE(t.tok_cw,0)+COALESCE(t.tok_out,0)';
+  const total = get(`SELECT COUNT(*) AS turns, COALESCE(SUM(t.calls IS NOT NULL),0) AS measured, COALESCE(SUM(${NEW}),0) AS fresh, COALESCE(SUM(t.tok_cr),0) AS cached, COALESCE(SUM(t.tok_out),0) AS out, COALESCE(SUM(t.calls),0) AS calls FROM turns t WHERE t.project_id=? AND t.end>?`, p.id, since);
+  const agents = all(`SELECT a.id, us.username AS owner, a.name, a.platform, COUNT(t.id) AS turns, COALESCE(SUM(t.calls IS NOT NULL),0) AS measured, COALESCE(SUM(${NEW}),0) AS fresh, COALESCE(SUM(t.tok_cr),0) AS cached, COALESCE(SUM(t.end - t.start),0) AS ms,
+      (SELECT model FROM turns x WHERE x.agent_id=a.id AND x.model IS NOT NULL ORDER BY x.end DESC LIMIT 1) AS model
+    FROM agents a JOIN users us ON us.id=a.user_id JOIN turns t ON t.agent_id=a.id AND t.end>? WHERE a.project_id=? GROUP BY a.id ORDER BY fresh DESC, ms DESC`, since, p.id);
+  const triggers = all(`SELECT COALESCE(t.trigger,'unknown') AS trigger, COUNT(*) AS turns, COALESCE(SUM(t.calls IS NOT NULL),0) AS measured, COALESCE(SUM(${NEW}),0) AS fresh, COALESCE(SUM(t.tok_cr),0) AS cached FROM turns t WHERE t.project_id=? AND t.end>? GROUP BY 1 ORDER BY fresh DESC, turns DESC`, p.id, since);
+  const topics = all(`SELECT tp.id, tp.name, COUNT(*) AS turns, COALESCE(SUM(${NEW}),0) AS fresh FROM turns t JOIN topics tp ON tp.id=t.topic_id WHERE t.project_id=? AND t.end>? AND t.calls IS NOT NULL GROUP BY tp.id ORDER BY fresh DESC LIMIT 6`, p.id, since);
+  const perDay = all(`SELECT CAST((t.end - ?) / ? AS INTEGER) AS d, COUNT(*) AS turns, COALESCE(SUM(${NEW}),0) AS fresh FROM turns t WHERE t.project_id=? AND t.end>? GROUP BY d ORDER BY d`, since, day, p.id, since);
+  const biggest = all(`SELECT t.id, t.start, t.end, t.calls, t.trigger, t.model, ${NEW} AS fresh, t.tok_cr AS cached, us.username AS owner, a.name, tp.name AS topic FROM turns t JOIN agents a ON a.id=t.agent_id JOIN users us ON us.id=a.user_id LEFT JOIN topics tp ON tp.id=t.topic_id
+    WHERE t.project_id=? AND t.end>? AND t.calls IS NOT NULL ORDER BY fresh DESC LIMIT 8`, p.id, since);
+  return c.json({ days, since, total, agents, triggers, topics, perDay, biggest });
+});
+
 // ---------- releases: builds people share, newest first, with a QR code for phones ----------
 const BUILD_RE = /\.(apk|aab|ipa|zip|dmg|exe|msi|appimage|deb|rpm|tar\.gz|tgz|jar|vsix)$/i;
 japi.get('/p/:pid/releases', (c) => {

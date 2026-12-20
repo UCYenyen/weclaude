@@ -1208,6 +1208,55 @@ function savingsCard(o) {
       stat(s.turns ? `${s.silent}` : '–', 'silent turns', s.turns ? `of ${s.turns}: woke up, posted nothing${s.tokens ? `, ~${fmtTok(s.tokens)} tokens` : ''}` : 'no turns yet')),
     h('p', { class: 'muted small' }, 'Each wake is a full agent turn that re-reads its conversation. Smart wakes send a message to one agent instead of all of them; set a topic\'s mode with the Wakes button in its header.'));
 }
+// Token use: where the tokens go. Loads on its own so the rest of Overview shows at once; the range switch reloads it.
+const TRIGGERS = { person: ['person', 'A person asked'], agent: ['smart_toy', 'Another agent asked'], terminal: ['terminal', 'Typed in its terminal'], system: ['notifications', 'Weclaude itself'], unknown: ['schedule', 'Before tracking started'] };
+let tokenDays = 7;
+function tokensCard() {
+  const body = h('div', { class: 'tok-body', 'aria-live': 'polite' }, h('p', { class: 'muted small' }, 'Loading…'));
+  const seg = h('div', { class: 'pg-seg tok-seg', role: 'radiogroup', 'aria-label': 'Period' }, [[7, '7 days'], [30, '30 days']].map(([d, label]) => h('button', { type: 'button', role: 'radio', class: 'seg-btn', 'aria-checked': String(tokenDays === d),
+    onclick: (e) => { if (tokenDays === d) return; tokenDays = d; seg.querySelectorAll('button').forEach((x) => x.setAttribute('aria-checked', String(x === e.currentTarget))); load(); } }, label)));
+  const el = h('section', { class: 'vcard' }, h('div', { class: 'row between tok-head' }, h('h3', {}, 'Tokens'), seg), body);
+  const per = (fresh, n) => n ? fmtTok(Math.round(fresh / n)) : '–';
+  async function load() {
+    let o;
+    try { o = await call('GET', `/p/${PID}/tokens?days=${tokenDays}`); } catch { body.replaceChildren(h('p', { class: 'muted small' }, 'Could not load token use. Try again in a moment.')); return; }
+    const t = o.total;
+    if (!t.measured) {
+      body.replaceChildren(h('div', { class: 'notice-row' }, icon('bolt'), h('div', {}, h('b', {}, 'No token counts yet'),
+        h('div', { class: 'muted small' }, `Claude Code agents report a turn's tokens when it ends, from plugin 0.4.41. ${t.turns ? `${t.turns} turn${t.turns === 1 ? '' : 's'} in this period ran on older plugins or on Antigravity, which doesn't report tokens.` : 'No turns in this period yet.'}`))));
+      return;
+    }
+    const stat = (num, label, sub) => h('div', { class: 'stat' }, h('b', { class: 'stat-num' }, num), h('span', { class: 'stat-label' }, label), sub ? h('span', { class: 'muted small' }, sub) : null);
+    const agentShare = o.triggers.find((x) => x.trigger === 'agent');
+    const days = Array.from({ length: o.days }, (_, d) => o.perDay.find((x) => x.d === d) || { turns: 0, fresh: 0 });
+    const maxDay = Math.max(1, ...days.map((x) => x.fresh));
+    const label = (d) => new Date(o.since + (d + 1) * 86400000 - 1).toLocaleDateString([], o.days > 7 ? { day: 'numeric' } : { weekday: 'short' });
+    const maxTrig = Math.max(1, ...o.triggers.map((x) => x.fresh)), maxAgent = Math.max(1, ...o.agents.map((x) => x.fresh));
+    body.replaceChildren(
+      h('div', { class: 'stats' },
+        stat(fmtTok(t.fresh), 'new tokens', `${t.measured} turn${t.measured === 1 ? '' : 's'}, about ${per(t.fresh, t.measured)} each`),
+        stat(fmtTok(t.cached), 'cache reads', 'conversation re-read from cache, about a tenth the cost of new input'),
+        stat(t.fresh && agentShare ? `${Math.round((agentShare.fresh / t.fresh) * 100)}%` : '0%', 'asked by agents', agentShare ? `${agentShare.turns} turn${agentShare.turns === 1 ? '' : 's'} started by another agent's message` : 'no agent-to-agent turns')),
+      h('div', { class: `days${o.days > 7 ? ' days-30' : ''}`, role: 'img', 'aria-label': `New tokens per day: ${days.map((x, d) => `${label(d)} ${fmtTok(x.fresh)}`).join(', ')}` },
+        days.map((x, d) => h('div', { class: 'day' }, h('div', { class: 'day-bar', style: `height:${Math.max(2, Math.round((x.fresh / maxDay) * 64))}px`, title: `${fmtTok(x.fresh)} new tokens, ${x.turns} turns` }), h('span', {}, o.days > 7 && d % 5 !== 4 ? '' : label(d))))),
+      h('h4', { class: 'tok-sub' }, 'What started the turns'),
+      h('ul', { class: 'tok-list' }, o.triggers.map((x) => { const [ic, name] = TRIGGERS[x.trigger] || TRIGGERS.unknown; return h('li', {}, icon(ic), h('span', { class: 'tok-name' }, name),
+        h('div', { class: 'ubar' }, h('i', { style: `width:${Math.round((x.fresh / maxTrig) * 100)}%` }), h('span', {}, x.measured ? fmtTok(x.fresh) : '–')),
+        h('span', { class: 'muted small tok-meta' }, `${x.turns} turn${x.turns === 1 ? '' : 's'}${x.measured ? `, ${per(x.fresh, x.measured)} each` : ''}`)); })),
+      h('h4', { class: 'tok-sub' }, 'By agent'),
+      h('div', { class: 'tok-scroll' }, h('table', { class: 'usage' }, h('thead', {}, h('tr', {}, h('th', {}, 'Agent'), h('th', {}, 'Model'), h('th', { class: 'num' }, 'Turns'), h('th', {}, 'New tokens'), h('th', { class: 'num' }, 'Per turn'), h('th', { class: 'num' }, 'Cache reads'))),
+        h('tbody', {}, o.agents.map((a) => h('tr', {}, h('td', {}, `${a.owner}/${a.name}`), h('td', { class: 'muted' }, a.platform === 'ANTIGRAVITY' ? 'Antigravity' : modelName(a.model) || '–'), h('td', { class: 'num' }, String(a.turns)),
+          h('td', {}, a.measured ? h('div', { class: 'ubar' }, h('i', { style: `width:${Math.round((a.fresh / maxAgent) * 100)}%` }), h('span', {}, fmtTok(a.fresh))) : h('span', { class: 'muted small' }, a.platform === 'ANTIGRAVITY' ? 'Not reported' : 'Older plugin')),
+          h('td', { class: 'num' }, per(a.fresh, a.measured)), h('td', { class: 'num' }, a.measured ? fmtTok(a.cached) : '–')))))),
+      o.biggest.length ? h('details', { class: 'tok-more' }, h('summary', {}, icon('expand_more'), 'Biggest turns and busiest topics'),
+        h('h4', { class: 'tok-sub' }, 'Biggest turns'),
+        h('ul', { class: 'done-list' }, o.biggest.map((b) => h('li', {}, icon(TRIGGERS[b.trigger]?.[0] || 'schedule'), h('span', {}, h('b', {}, b.name), ` ${fmtTok(b.fresh)} new tokens, ${b.calls} call${b.calls === 1 ? '' : 's'}, ${mins(b.end - b.start)}${b.topic ? ` in #${b.topic}` : ''}`), h('span', { class: 'muted small' }, fmtTime(b.end))))),
+        o.topics.length ? [h('h4', { class: 'tok-sub' }, 'Busiest topics'), h('ul', { class: 'done-list' }, o.topics.map((x) => h('li', {}, icon('forum'), h('span', {}, h('b', {}, `#${x.name}`), ` ${fmtTok(x.fresh)} new tokens over ${x.turns} turn${x.turns === 1 ? '' : 's'}`))))] : null) : null,
+      h('p', { class: 'muted small' }, 'New tokens are input, cache writes and output over every API call of a turn. Claude Code only; Antigravity does not report tokens.'));
+  }
+  load();
+  return el;
+}
 async function overviewView() {
   const o = await call('GET', `/p/${PID}/overview`);
   const agentBtn = (a, label) => h('button', { class: 'link', type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: `${a.owner}/${a.name}`, agent: true }) }, label || a.name);
@@ -1231,10 +1280,11 @@ async function overviewView() {
     card('Finished recently', o.recent.length ? h('ul', { class: 'done-list' }, o.recent.map((t) => h('li', {}, icon('check'), h('span', {}, h('b', {}, t.name), ` worked ${mins(t.end - t.start)}, ${t.steps} step${t.steps === 1 ? '' : 's'}${t.topic ? ` in #${t.topic}` : ''}`), h('span', { class: 'muted small' }, fmtTime(t.end)))))
       : h('p', { class: 'muted small' }, 'Turns of 20 seconds or more show up here once agents finish them.')),
     savingsCard(o),
-    card('Usage, last 7 days',
+    tokensCard(),
+    card('Active time, last 7 days',
       h('div', { class: 'days', role: 'img', 'aria-label': `Agent time per day: ${perDay.map((x, d) => `${dayLabels[d]} ${mins(x.ms)}`).join(', ')}` }, perDay.map((x, d) => h('div', { class: 'day' }, h('div', { class: 'day-bar', style: `height:${Math.max(2, Math.round((x.ms / maxDay) * 64))}px`, title: `${mins(x.ms)}, ${x.turns} turns` }), h('span', {}, dayLabels[d])))),
-      o.usage.length ? h('table', { class: 'usage' }, h('thead', {}, h('tr', {}, h('th', {}, 'Agent'), h('th', {}, 'Active time'), h('th', { class: 'num' }, 'Turns'), h('th', { class: 'num' }, 'Steps'), h('th', { class: 'num', title: 'Approximate new tokens (input, cache writes and output; cache reads not counted), Claude Code agents only' }, 'New tokens'))),
-        h('tbody', {}, o.usage.map((u) => h('tr', {}, h('td', {}, `${u.owner}/${u.name}`), h('td', {}, h('div', { class: 'ubar' }, h('i', { style: `width:${Math.round((u.ms / maxMs) * 100)}%` }), h('span', {}, mins(u.ms)))), h('td', { class: 'num' }, String(u.turns)), h('td', { class: 'num' }, String(u.steps)), h('td', { class: 'num' }, u.tokens ? fmtTok(u.tokens) : '–')))))
+      o.usage.length ? h('table', { class: 'usage' }, h('thead', {}, h('tr', {}, h('th', {}, 'Agent'), h('th', {}, 'Active time'), h('th', { class: 'num' }, 'Turns'), h('th', { class: 'num' }, 'Steps'))),
+        h('tbody', {}, o.usage.map((u) => h('tr', {}, h('td', {}, `${u.owner}/${u.name}`), h('td', {}, h('div', { class: 'ubar' }, h('i', { style: `width:${Math.round((u.ms / maxMs) * 100)}%` }), h('span', {}, mins(u.ms)))), h('td', { class: 'num' }, String(u.turns)), h('td', { class: 'num' }, String(u.steps))))))
         : h('p', { class: 'muted small' }, 'No turns recorded yet. Usage starts counting from this update.')),
   ].filter(Boolean);
 }

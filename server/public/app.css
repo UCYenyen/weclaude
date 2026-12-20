@@ -870,3 +870,21 @@ button.chip{background:var(--panel);font:inherit;font-size:12px}button.chip:hove
 .pc-launch>button{justify-self:start}
 @media (pointer:coarse){.pc-launch select,.pc-launch input{min-height:44px;font-size:16px}}
 .pc-launch.in-modal{margin:0;padding:0;border:0;font-size:inherit}
+
+/* Tokens card */
+.tok-head{align-items:center;gap:.6em;flex-wrap:wrap;margin-bottom:.4em}.tok-head h3{margin:0}
+.tok-seg{margin:0}.tok-seg .seg-btn{background:none;border:0;min-height:36px;padding:0 1em;border-radius:9px;color:var(--muted);font-weight:600;font-size:.9em;cursor:pointer}
+.tok-seg .seg-btn:hover{color:var(--text)}.tok-seg .seg-btn[aria-checked=true]{background:var(--panel);color:var(--accent-text);box-shadow:0 1px 3px rgb(0 0 0/.12)}
+.tok-seg .seg-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+@media (pointer:coarse){.tok-seg .seg-btn{min-height:44px}}
+.tok-sub{margin:1em 0 .4em;font-size:.85em;font-weight:600;color:var(--muted)}
+.tok-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.3em}
+.tok-list li{display:grid;grid-template-columns:18px minmax(9em,13em) minmax(120px,1fr) auto;align-items:center;gap:.6em;font-size:.92em}
+.tok-list .ic{width:18px;height:18px;color:var(--muted)}.tok-meta{text-align:right;white-space:nowrap}
+.tok-scroll{overflow-x:auto}.tok-scroll .ubar{min-width:120px}
+.days-30{gap:3px}.days-30 .day span{font-size:.7em}
+.tok-more{margin-top:.8em}.tok-more summary{list-style:none;display:inline-flex;align-items:center;gap:.4em;min-height:40px;cursor:pointer;color:var(--accent-text);font-weight:600;font-size:.92em}
+.tok-more summary::-webkit-details-marker{display:none}.tok-more summary .ic{width:18px;height:18px;transition:transform .15s}.tok-more[open] summary .ic{transform:rotate(180deg)}
+@media (prefers-reduced-motion:reduce){.tok-more summary .ic{transition:none}}
+@media (max-width:560px){.tok-list li{grid-template-columns:18px 1fr auto}.tok-list .ubar{grid-column:2/4;grid-row:2;min-width:0}}
+.tok-more .done-list .ic{color:var(--muted)}
