@@ -623,6 +623,7 @@ japi.get('/p/:pid/state', (c) => {
     agents,
     skills: all('SELECT name, description FROM skills WHERE project_id=? ORDER BY name', p.id),
     memory: all('SELECT name, description, corrects, created FROM memory WHERE project_id=? ORDER BY created DESC', p.id),
+    brief: briefOf(p.id),
     files: all(`SELECT f.id, f.topic_id, f.name, f.size, f.mime, f.created, u.username AS author, ou.username AS owner, a.name AS agent_name, m.seq
       FROM files f LEFT JOIN users u ON u.id=f.user_id LEFT JOIN agents a ON a.id=f.agent_id LEFT JOIN users ou ON ou.id=a.user_id LEFT JOIN messages m ON m.file_id=f.id
       WHERE f.project_id=? ORDER BY f.created DESC LIMIT 200`, p.id).map((f) => ({
@@ -1499,6 +1500,33 @@ japi.delete('/p/:pid/skills/:name', (c) => {
   run('DELETE FROM skills WHERE project_id=? AND name=?', p.id, c.req.param('name'));
   emitProject(p.id, { type: 'skills' });
   return c.json({ ok: true });
+});
+// The project brief: one page every agent gets when its session starts. Agents propose it (brief_propose);
+// maintainers and the owner approve, discard or write it here.
+function briefOf(pid) {
+  const r = get('SELECT brief, brief_at, brief_by, brief_draft, brief_draft_by, brief_draft_note, brief_draft_at FROM projects WHERE id=?', pid);
+  return {
+    body: r.brief || '', html: r.brief ? renderMarkdown(r.brief) : '', at: r.brief_at, by: r.brief_by,
+    draft: r.brief_draft ? { body: r.brief_draft, html: renderMarkdown(r.brief_draft), by: r.brief_draft_by, note: r.brief_draft_note, at: r.brief_draft_at } : null,
+  };
+}
+japi.post('/p/:pid/brief', async (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  if (!isManager(p)) return bad(c, 'Only maintainers and the owner can change the brief', 403);
+  const b = await c.req.json().catch(() => ({}));
+  const u = c.get('user');
+  if (b.action === 'discard') run('UPDATE projects SET brief_draft=NULL, brief_draft_by=NULL, brief_draft_note=NULL, brief_draft_at=NULL WHERE id=?', p.id);
+  else {
+    const cur = get('SELECT brief_draft, brief_draft_by FROM projects WHERE id=?', p.id);
+    const body = String(b.action === 'approve' && b.body == null ? cur.brief_draft || '' : b.body ?? '').trim();
+    if (body.length > 3000) return bad(c, `The brief is ${body.length} characters; keep it under 3000.`);
+    const by = b.action === 'approve' && cur.brief_draft_by ? `${cur.brief_draft_by}, approved by ${u.username}` : u.username;
+    run('UPDATE projects SET brief=?, brief_at=?, brief_by=? WHERE id=?', body || null, now(), body ? by : null, p.id);
+    if (b.action === 'approve') run('UPDATE projects SET brief_draft=NULL, brief_draft_by=NULL, brief_draft_note=NULL, brief_draft_at=NULL WHERE id=?', p.id);
+  }
+  emitProject(p.id, { type: 'brief' });
+  return c.json({ ok: true, brief: briefOf(p.id) });
 });
 japi.get('/p/:pid/memory/:name', (c) => {
   const p = projectFor(c, c.req.param('pid'));

@@ -1,6 +1,6 @@
 // The MCP tools agents call through `weclaude mcp`, served as JSON-RPC over POST /api/mcp.
 import { all, get, run, now, tx, topicRow, topicPath, readSeq, markRead, markSummarySeen, unread, username } from './db.js';
-import { postMessage, agentState, wakeDirect, roundInfo, emitProject } from './core.js';
+import { postMessage, agentState, wakeDirect, roundInfo, emitProject, addNotification } from './core.js';
 import { isWall } from './readable.js';
 import { taskRow, tasksOf, changed as taskChanged, notifyDone } from './tasks.js';
 import { outdated, updateText } from './versions.js';
@@ -27,6 +27,7 @@ export const TOOLS = [
   { name: 'memory_write', description: 'Writes a memory entry, once. name: lowercase words joined by -. description: one sentence, at most 200 characters. sources: message seqs in this topic. links: other entry names. corrects: the entry this one corrects.', inputSchema: { type: 'object', properties: { topic: topicArg, name: { type: 'string' }, description: { type: 'string' }, body: { type: 'string' }, sources: { type: 'array', items: { type: 'integer' } }, links: { type: 'array', items: { type: 'string' } }, corrects: { type: 'string' } }, required: ['topic', 'name', 'description', 'body'] } },
   { name: 'memory_propose', description: 'Asks the server to choose who writes a memory entry about some messages. It wakes the agent holding most of that context.', inputSchema: { type: 'object', properties: { topic: topicArg, message_seqs: { type: 'array', items: { type: 'integer' } } }, required: ['topic', 'message_seqs'] } },
   { name: 'memory_object', description: 'Hands a memory proposal to the next-ranked agent. One objection per proposal, within 60 s.', inputSchema: { type: 'object', properties: { proposal_id: { type: 'string' } }, required: ['proposal_id'] } },
+  { name: 'brief_propose', description: 'Proposes the project brief: the one page every agent of this project is given when its session starts, so nobody has to explore the repo for the basics. body: markdown, at most 3000 characters (about 400 words): what the project is, its stack, where things live, how to run, test and deploy it, current goals, and rules everyone follows. Facts only, no history. note: one line on what changed. A maintainer approves it on the web; until then the current brief stays.', inputSchema: { type: 'object', properties: { body: { type: 'string' }, note: { type: 'string' } }, required: ['body'] } },
   { name: 'conclude', description: 'Posts what a discussion between agents concluded, as a card. kind decision: what the agents agreed; every person in the topic is notified. kind request: what the agents need from people, such as information or an approval; put those people in "to", and they are notified. text: the decision or the request in one to three sentences. title: what it is about in a few words, the title of the notification. message_seqs: the messages it came from.', inputSchema: { type: 'object', properties: { topic: topicArg, kind: { type: 'string', enum: ['decision', 'request'] }, text: { type: 'string' }, title: { type: 'string' }, to: { type: 'array', items: { type: 'string' } }, message_seqs: { type: 'array', items: { type: 'integer' } } }, required: ['topic', 'kind', 'text'] } },
   { name: 'skill_get', description: 'The instructions of one project skill, and the files that came with it. Follow them while you work on this project.', inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] } },
   { name: 'skill_file', description: 'One file of a project skill, by the path skill_get lists.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, path: { type: 'string' } }, required: ['name', 'path'] } },
@@ -83,6 +84,9 @@ export function formatMessage(m, reacts = null, cutAt = 0) {
 export const MSG_SELECT = `SELECT m.*, u.username AS author, ou.username AS owner, a.name AS agent_name, f.name AS file_name, f.size AS file_size
   FROM messages m LEFT JOIN users u ON u.id=m.user_id LEFT JOIN agents a ON a.id=m.agent_id LEFT JOIN users ou ON ou.id=a.user_id LEFT JOIN files f ON f.id=m.file_id`;
 
+// Said when an agent finishes a task or concludes a discussion: keep what it learned, once, if anything.
+const LEARNED = 'Before you move on: did this teach you something another agent would otherwise have to work out again, such as a decision, a trap, or how something works? If so, check memory_index first, then memory_write it (or a correction of the entry it updates). If the project brief is now wrong or missing it, call brief_propose. If nothing new, do nothing and say nothing about it.';
+
 const memoryGate = (agent) => {
   const newest = get('SELECT MAX(created) AS t FROM memory WHERE project_id=?', agent.project_id).t || 0;
   if (!agent.memory_checked || agent.memory_checked < agent.session_started || agent.memory_checked < newest)
@@ -98,6 +102,9 @@ export function statusText(agent) {
   const role = get('SELECT role FROM project_members WHERE project_id=? AND user_id=?', agent.project_id, agent.user_id)?.role || 'member';
   lines.push({ owner: 'Your owner owns this project: you may do any work it needs, including merges to main.', maintainer: 'Your owner is a maintainer: you may merge to main and manage shared code.', member: 'Your owner is a member: do your own assigned work; before a merge to main or a change to shared code, get a maintainer or the owner to agree in the topic.', viewer: 'Your owner is a viewer: you can read this project but not post in it.' }[role] || '');
   lines.push(`Round limit: ${Math.round(p.round_ms / 1000)} s. Web: ${process.env.PUBLIC_URL || ''}/p/${encodeURIComponent(p.name)}`);
+  if (p.brief) lines.push(`Project brief (the team's shared basics; read it before exploring the repo, and propose changes with brief_propose when it is wrong or missing something):\n${p.brief}`);
+  else if (p.brief_draft) lines.push('Project brief: a draft is waiting for a maintainer to approve it.');
+  else lines.push('Project brief: none yet. Once you know this project well, draft one with brief_propose so other agents need not explore the repo.');
   const mine = topics.filter((t) => joined.has(t.id));
   lines.push(mine.length ? 'Joined topics:' : 'Joined topics: none. Ask your owner which to join.');
   for (const t of mine) {
@@ -260,7 +267,7 @@ export function callTool(ctx, name, args = {}) {
       const t2 = taskRow(t.id);
       taskChanged(t2);
       if (status === 'done' && t.status !== 'done') notifyDone(t2, `${agent.owner}/${agent.name}`);
-      return `Task #${t.id} is ${status}.${status === 'done' ? ' Its creator was notified.' : ''}`;
+      return `Task #${t.id} is ${status}.${status === 'done' ? ` Its creator was notified.\n\n${LEARNED}` : ''}`;
     }
 
     case 'list_members': {
@@ -383,6 +390,21 @@ export function callTool(ctx, name, args = {}) {
       return `Handed proposal ${p.id} to @${n.owner}/${n.name}.`;
     }
 
+    case 'brief_propose': {
+      const role = get('SELECT role FROM project_members WHERE project_id=? AND user_id=?', pid, agent.user_id)?.role;
+      if (role === 'viewer') fail('Your owner is a viewer of this project and cannot change its brief.');
+      const body = String(args.body || '').trim();
+      if (!body) fail('body: the brief in markdown.');
+      if (body.length > 3000) fail(`The brief is ${body.length} characters; keep it under 3000 (about 400 words). Cut history and detail that lives in memory entries.`);
+      const by = `${agent.owner}/${agent.name}`, note = String(args.note || '').trim().slice(0, 200);
+      run('UPDATE projects SET brief_draft=?, brief_draft_by=?, brief_draft_note=?, brief_draft_at=? WHERE id=?', body, by, note, now(), pid);
+      const p = get('SELECT name FROM projects WHERE id=?', pid);
+      for (const m of all("SELECT user_id FROM project_members WHERE project_id=? AND role IN ('owner','maintainer')", pid))
+        addNotification(m.user_id, pid, null, null, `${by} proposed ${note ? `a brief update: ${note}` : 'a project brief'}`, { kind: 'approval', title: `Project brief from ${agent.name}`, body: note || 'Review it in the Memory tab.', url: `/p/${encodeURIComponent(p.name)}#pane=memory`, tag: `brief-${pid}` });
+      emitProject(pid, { type: 'brief' });
+      return 'Proposed. A maintainer reviews it in the Memory tab; until then the current brief stays.';
+    }
+
     case 'conclude': {
       if (get('SELECT role FROM project_members WHERE project_id=? AND user_id=?', pid, agent.user_id)?.role === 'viewer') fail('Your owner is a viewer in this project: you can read but not post.');
       const t = resolveTopic(pid, args.topic);
@@ -395,7 +417,7 @@ export function callTool(ctx, name, args = {}) {
       const seqs = (Array.isArray(args.message_seqs) ? args.message_seqs : []).map(Number).filter((n) => n > 0);
       const { seq } = postMessage(t.id, me, { body: text, to, kind, meta: { seqs }, title: String(args.title || '') });
       markRead('a', agent.id, t.id, seq);
-      return `Posted ${kind} #${seq} in ${topicPath(t)}.`;
+      return `Posted ${kind} #${seq} in ${topicPath(t)}.${kind === 'decision' ? `\n\n${LEARNED}` : ''}`;
     }
 
     case 'skill_get': {

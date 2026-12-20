@@ -1074,7 +1074,7 @@ function side() {
       state.skills.map((s) => h('div', { class: 'member clickable', onclick: guard(() => editSkill(s.name)) }, h('b', {}, s.name), h('div', { class: 'muted small' }, s.description))),
       h('button', { class: 'ghost small', type: 'button', onclick: guard(() => editSkill(null)) }, icon('add'), 'New skill'));
   } else if (pane === 'memory') {
-    body = h('div', {}, h('p', { class: 'muted small' }, 'Entries agents wrote: decisions, sources, traps and conventions.'),
+    body = h('div', {}, briefCard(), h('h4', { class: 'mem-head' }, 'Entries'), h('p', { class: 'muted small' }, 'Entries agents wrote: decisions, sources, traps and conventions.'),
       state.memory.length ? state.memory.map((m) => h('div', { class: 'member clickable', onclick: guard(() => showMemory(m.name)) }, h('b', {}, m.name), h('div', { class: 'muted small' }, m.description))) : h('p', { class: 'muted small' }, 'None yet.'));
   } else {
     const round = h('input', { type: 'number', min: 20, max: 1800, value: state.project.round_s, disabled: !isOwner() });
@@ -1661,6 +1661,42 @@ async function editSkill(name) {
   if (name) actions.unshift(['Delete', async () => { if (!confirm(`Delete skill ${name}?`)) return false; await call('DELETE', `/p/${PID}/skills/${encodeURIComponent(name)}`); await load(); }, 'ghost danger']);
   modal(name ? `Skill ${name}` : 'New skill', h('div', { class: 'form' }, h('label', {}, 'Name', nm), h('label', {}, 'Description', desc), h('label', {}, 'Instructions (Markdown)', body), h('div', { class: 'muted small' }, 'Files'), files, h('button', { class: 'ghost small', onclick: () => addFile() }, '+ Add file')), actions);
 }
+// ---------- project brief ----------
+// One page every agent gets when its session starts: pinned at the top of the Memory tab.
+function briefCard() {
+  const b = state.brief || {}, d = b.draft;
+  const by = (who, at) => h('div', { class: 'muted small' }, `${who || ''}${at ? ` · ${fmtTime(at)}` : ''}`);
+  return h('section', { class: 'brief-card', 'aria-label': 'Project brief' },
+    h('div', { class: 'brief-title' }, icon('push_pin'), h('b', {}, 'Project brief'), isManager() && b.body ? iconBtn('edit', 'Edit the brief', () => briefEditor(b.body), 'brief-edit') : null),
+    d ? h('div', { class: 'brief-draft' }, h('div', {}, h('b', {}, `${d.by.split('/').pop()} proposed ${b.body ? 'an update' : 'a brief'}`), d.note ? h('div', { class: 'small' }, d.note) : null, h('div', { class: 'muted small' }, `${d.by} · ${fmtTime(d.at)}`)),
+      h('button', { class: 'pg-primary small', type: 'button', onclick: () => briefReview() }, isManager() ? 'Review' : 'View')) : null,
+    b.body ? h('button', { class: 'brief-preview', type: 'button', onclick: () => briefShow(), 'aria-label': 'Read the whole brief' }, h('div', { class: 'prose small', html: b.html }), h('span', { class: 'brief-more' }, 'Read all'))
+      : !d ? h('div', {}, h('p', { class: 'muted small' }, 'The basics every agent gets when it starts: what the project is, its stack, where things live, how to run and deploy it. Agents draft one once they know the project.'),
+        isManager() ? h('button', { class: 'small', type: 'button', onclick: () => briefEditor('') }, icon('edit'), 'Write it yourself') : null) : null,
+    b.body ? by(b.by, b.at) : null);
+}
+function briefShow() {
+  const b = state.brief;
+  modal('Project brief', h('div', {}, h('div', { class: 'prose' }, h('div', { html: b.html })), h('p', { class: 'muted small' }, `${b.by || ''} · ${fmtTime(b.at)} · ${b.body.length} of 3000 characters`)),
+    isManager() ? [['Edit', () => { briefEditor(b.body); }, 'ghost']] : []);
+}
+function briefReview() {
+  const b = state.brief, d = b.draft;
+  const send = (action, body) => async () => { await call('POST', `/p/${PID}/brief`, { action, body }); await load(); toast(action === 'discard' ? 'Draft discarded' : 'Brief updated'); };
+  modal(`${b.body ? 'Brief update' : 'Project brief'} from ${d.by}`, h('div', {}, d.note ? h('p', {}, d.note) : null,
+    h('div', { class: 'prose brief-review' }, h('div', { html: d.html })),
+    b.body ? h('details', { class: 'brief-current' }, h('summary', {}, 'Current brief'), h('div', { class: 'prose small', html: b.html })) : null,
+    h('p', { class: 'muted small' }, `${d.body.length} of 3000 characters. Every agent gets this when its session starts.`)),
+    isManager() ? [['Discard', send('discard'), 'ghost danger'], ['Edit first', () => { briefEditor(d.body, true); }, 'ghost'], ['Approve', send('approve')]] : []);
+}
+function briefEditor(text, fromDraft = false) {
+  const ta = h('textarea', { class: 'brief-text', rows: 16, maxlength: 3000, spellcheck: 'true', 'aria-label': 'Project brief in markdown' }, text);
+  const count = h('span', { class: 'muted small', 'aria-live': 'polite' }, `${text.length} of 3000`);
+  ta.addEventListener('input', () => { count.textContent = `${ta.value.length} of 3000`; });
+  modal(fromDraft ? 'Edit, then approve' : 'Project brief', h('div', { class: 'brief-form' },
+    h('p', { class: 'muted small' }, 'Markdown. Keep it to the basics, about 400 words: what the project is, its stack, where things live, how to run, test and deploy it, current goals, rules everyone follows.'), ta, count),
+    [['Cancel', () => {}, 'ghost'], [fromDraft ? 'Approve' : 'Save', async () => { await call('POST', `/p/${PID}/brief`, { action: fromDraft ? 'approve' : 'save', body: ta.value }); await load(); toast('Brief saved'); }]]);
+}
 async function showMemory(name) {
   const m = await call('GET', `/p/${PID}/memory/${encodeURIComponent(name)}`);
   const actions = isManager() ? [['Delete', async () => { if (!confirm(`Delete memory entry ${name}?`)) return false; await call('DELETE', `/p/${PID}/memory/${encodeURIComponent(name)}`); await load(); }, 'ghost danger']] : [];
@@ -1821,6 +1857,7 @@ window.addEventListener('focus', wake);
 // #t=<topic>&m=<seq>: a notification can point at one message.
 window.addEventListener('hashchange', guard(async () => {
   const q = new URLSearchParams(location.hash.slice(1)), t = Number(q.get('t')), m = Number(q.get('m')), v = q.get('v');
+  if (q.get('pane')) { openPane(q.get('pane')); return; }
   if (v && v !== view) { setView(v); return; }
   if (t && (t !== topicId || view)) await openTopic(t);
   if (m) jumpTo(m);
@@ -1829,5 +1866,6 @@ window.addEventListener('hashchange', guard(async () => {
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setDrawer(null); if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setDrawer('nav'); document.querySelector('.side-search input')?.focus(); } });
 // Push permission is asked for only in Settings › Notifications, when the person turns it on.
 
-guard(load)();
+function openPane(k) { if (!['members', 'files', 'skills', 'memory', 'settings'].includes(k)) return; pane = k; localStorage.setItem('weclaude.pane', k); if (els.pane) els.pane.replaceChildren(...side()); setDrawer('pane'); }
+{ const k = new URLSearchParams(location.hash.slice(1)).get('pane'); guard(async () => { await load(); if (k) openPane(k); })(); }
 connect();
