@@ -19,7 +19,7 @@ import { outdated, latestVersion, updateText } from './versions.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import QRCode from 'qrcode';
 import { digestAvailable, buildDigest, sendWhatsApp } from './digest.js';
-import { requestWake, wakeProblem, contextMax } from './wake.js';
+import { requestWake, wakeProblem, contextMax, runnerOnline, MODELS, EFFORTS, SLEEP_AFTER } from './wake.js';
 import { readFileSync } from 'node:fs';
 import { VAPID_PUBLIC, PUSH_KINDS, prefsOf, setPrefs, saveSubscription, removeSubscription, subscriptionsOf, sendPush } from './push.js';
 
@@ -608,7 +608,8 @@ japi.get('/p/:pid/state', (c) => {
     topics: all('SELECT topic_id FROM agent_topics WHERE agent_id=?', a.id).map((r) => r.topic_id), version: a.version,
     latest: latestVersion(a.platform), outdated: outdated(a), helper_of: a.spawned_by ? get('SELECT name FROM agents WHERE id=?', a.spawned_by)?.name || null : null, web_approval: !!a.web_approval,
     context: a.context_tokens ? { tokens: a.context_tokens, max: Math.max(a.context_window || 0, contextMax(a.context_model), a.context_tokens > 200000 ? 1000000 : 0), model: a.context_model, at: a.context_at } : null,
-    auto_wake: !!a.auto_wake, wake_problem: a.user_id === u.id ? wakeProblem(a) : undefined,
+    auto_wake: !!a.auto_wake, wake_problem: a.user_id === u.id ? wakeProblem(a) : undefined, asleep: !!a.asleep && agentState(a) === 'offline',
+    launch: a.user_id === u.id ? { model: a.launch_model || '', effort: a.launch_effort || '', name: a.launch_name || '', sleep_after: a.sleep_after || 0, runner: !!a.device_id && runnerOnline(a.device_id) } : undefined,
     last_wake: a.user_id === u.id ? get('SELECT created, done, ok, error FROM wakes WHERE agent_id=? ORDER BY id DESC LIMIT 1', a.id) || null : undefined,
     approvals: a.user_id === u.id ? pendingFor(a.id).map((r) => ({ id: r.id, tool: r.tool, detail: r.detail, created: r.created })) : [],
     activity: activityOf(a.id),
@@ -629,7 +630,7 @@ japi.get('/p/:pid/state', (c) => {
       author: f.agent_name ? `${f.owner}/${f.agent_name}` : f.author,
     })),
     notifications: all('SELECT * FROM notifications WHERE user_id=? AND seen=0 AND (project_id=? OR project_id IS NULL) ORDER BY id DESC LIMIT 50', u.id, p.id).map((n) => ({ ...n, title: noteTitle(n) })),
-    me_admin: !!u.admin,
+    me_admin: !!u.admin, launch_options: { models: MODELS, efforts: EFFORTS, sleep_after: SLEEP_AFTER },
     guards: u.admin ? pendingGuards().map((r) => ({ id: r.id, who: r.who, tool: r.tool, reason: r.reason, detail: r.detail, created: r.created })) : [],
   });
 });
@@ -1124,6 +1125,34 @@ japi.post('/agents/:id/auto-wake', async (c) => {
   run('UPDATE agents SET auto_wake=? WHERE id=?', on ? 1 : 0, a.id);
   emitProject(a.project_id, { type: 'agents' });
   return c.json({ ok: true, on });
+});
+// Launch settings: the model, effort and session name the runner starts this agent with, and how long it may
+// sit idle before the runner stops it to free memory (0 = never). Sleeping needs auto-wake, so it turns that on.
+japi.post('/agents/:id/launch', async (c) => {
+  const a = ownAgent(c, c.req.param('id'));
+  if (!a) return bad(c, 'Only the agent’s owner can change this', 403);
+  const b = await c.req.json().catch(() => ({}));
+  const model = String(b.model ?? a.launch_model ?? ''), effort = String(b.effort ?? a.launch_effort ?? '');
+  const name = String(b.name ?? a.launch_name ?? '').trim(), sleep = Number(b.sleep_after ?? a.sleep_after ?? 0);
+  if (!MODELS.some(([id]) => id === model)) return bad(c, 'Unknown model');
+  if (!EFFORTS.includes(effort)) return bad(c, 'Unknown effort level');
+  if (!SLEEP_AFTER.includes(sleep)) return bad(c, 'Pick one of the listed times');
+  if (name && !/^[A-Za-z0-9._-]{1,60}$/.test(name)) return bad(c, 'Session names use letters, digits, . _ and -, up to 60 characters');
+  run('UPDATE agents SET launch_model=?, launch_effort=?, launch_name=?, sleep_after=?, auto_wake=CASE WHEN ? > 0 THEN 1 ELSE auto_wake END WHERE id=?', model || null, effort || null, name || null, sleep, sleep, a.id);
+  emitProject(a.project_id, { type: 'agents' });
+  return c.json({ ok: true });
+});
+// Restarts the session so new launch settings apply now: the runner stops it and resumes it with them.
+japi.post('/agents/:id/restart', async (c) => {
+  const a = ownAgent(c, c.req.param('id'));
+  if (!a) return bad(c, 'Only the agent’s owner can change this', 403);
+  const problem = wakeProblem(a);
+  if (problem) return bad(c, problem, 409);
+  const st = agentState(a);
+  if (st === 'thinking') return bad(c, 'It is working. Restart it when it is idle, or the new settings apply at its next wake.', 409);
+  requestWake(a, c.get('user').id, 'restart with new settings', st === 'offline' ? 'wake' : 'restart');
+  emitProject(a.project_id, { type: 'agents' });
+  return c.json({ ok: true });
 });
 japi.post('/agents/:id/web-approval', async (c) => {
   const a = ownAgent(c, c.req.param('id'));

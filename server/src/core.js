@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 import { all, get, run, now, tx, topicRow, topicPath, username, readHook } from './db.js';
 import { turnStart, turnEnd, activityOf } from './activity.js';
 import { sendPush, plain, summarize } from './push.js';
-import { requestWake, wakeProblem } from './wake.js';
+import { requestWake, wakeProblem, runnerOnline } from './wake.js';
 
 export const bus = new EventEmitter(); // web live updates: emit('project:<id>', event)
 bus.setMaxListeners(0);
@@ -330,6 +330,17 @@ export function roundInfo(topicId) {
   const r = rounds.get(topicId);
   return r ? { since: r.start, woken: r.woken.size, done: r.done.size } : null;
 }
+
+// Puts idle agents to sleep to free memory: a Claude Code agent whose owner set "sleep when idle" is stopped by
+// its machine's runner once it has been idle that long. Auto-wake brings it back when someone mentions it.
+setInterval(() => {
+  for (const a of all(`SELECT a.*, u.username AS owner FROM agents a JOIN users u ON u.id=a.user_id
+      WHERE a.active=1 AND a.sleep_after>0 AND a.auto_wake=1 AND a.platform='CLAUDE_CODE' AND IFNULL(a.asleep,0)=0 AND a.state='idle' AND a.approval IS NULL AND a.state_at<?`, now() - 15 * 60 * 1000)) {
+    if (now() - a.state_at < a.sleep_after * 60 * 1000 || agentState(a) !== 'idle' || wakeProblem(a)) continue;
+    if (get("SELECT 1 FROM approvals WHERE agent_id=? AND decided IS NULL AND created>?", a.id, now() - 10 * 60 * 1000)) continue;
+    requestWake(a, null, `idle for ${Math.round((now() - a.state_at) / 60000)} minutes`, 'sleep');
+  }
+}, 60000).unref();
 
 // Retries wakes held back by a stale thinking state, and ends rounds whose agents went offline.
 setInterval(() => {

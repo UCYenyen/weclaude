@@ -397,24 +397,88 @@ cmd_runner() {
   command -v tmux >/dev/null || die "the runner needs tmux (apt install tmux / brew install tmux)"
   command -v claude >/dev/null || die "the runner needs the claude CLI on PATH"
   echo "weclaude runner: waiting for wake requests (Ctrl-C to stop)"
-  local out id session cwd name win ok err
+  local out id kind session cwd name win ok err
   while true; do
     out=$(curl -sS -m 40 -H "Authorization: Bearer $(cat "$TOKEN_FILE")" "$SERVER/api/runner/next?wait=25" 2>/dev/null) || { sleep 5; continue; }
     [[ $out == *'"error"'* ]] && { echo "runner: $out"; sleep 30; continue; }
     id=$(sed -nE 's/.*"id" *: *([0-9]+).*/\1/p' <<<"$out")
     [[ -n $id ]] || continue
+    kind=$(json_field kind <<<"$out"); kind=${kind:-wake}
     session=$(json_field session <<<"$out"); cwd=$(json_field cwd <<<"$out"); name=$(json_field name <<<"$out")
-    win="wc-${name:-agent}"; ok=true; err=
+    ok=true; err=
     if [[ ! $session =~ ^[A-Za-z0-9._-]+$ ]]; then ok=false; err="bad session id"
-    elif [[ ! -d $cwd ]]; then ok=false; err="folder $cwd is gone"
-    # env -u TMUX: started from inside a tmux pane, tmux would otherwise talk to that pane's server
-    elif env -u TMUX tmux has-session -t "=$win" 2>/dev/null; then ok=false; err="already running in tmux session $win"
-    else env -u TMUX tmux new-session -d -s "$win" -c "$cwd" "claude --resume $session" 2>/dev/null || { ok=false; err="tmux could not start claude"; }
+    else
+      case $kind in
+        sleep) runner_stop "$session" || { ok=false; err=$RUNNER_ERR; } ;;
+        restart) runner_stop "$session"; sleep 2; runner_start "$out" || { ok=false; err=$RUNNER_ERR; } ;;
+        *) runner_start "$out" || { ok=false; err=$RUNNER_ERR; } ;;
+      esac
     fi
-    echo "$(date '+%F %T') wake $name: ${err:-started in tmux session $win}"
+    echo "$(date '+%F %T') $kind $name: ${err:-done}"
     curl -sS -m 10 -o /dev/null -X POST -H 'content-type: application/json' -H "Authorization: Bearer $(cat "$TOKEN_FILE")" \
       --data "{\"id\":$id,\"ok\":$ok,\"error\":\"$(json_escape "$err")\"}" "$SERVER/api/runner/done" 2>/dev/null || true
   done
+}
+# The Claude process running a session: its hooks record it in host-<pid>.session.
+session_pid() {
+  local f pid
+  for f in "$STATE_DIR"/host-*.session; do
+    [[ -f $f && $(cat "$f") == "$1" ]] || continue
+    pid=${f##*/host-}; pid=${pid%.session}
+    [[ $(ps -o comm= -p "$pid" 2>/dev/null) == claude ]] && { echo "$pid"; return 0; }
+  done
+  return 1
+}
+# The tmux session whose pane holds this process, if any.
+tmux_of() {
+  local pid=$1 panes p
+  panes=$(env -u TMUX tmux list-panes -a -F '#{pane_pid} #{session_name}' 2>/dev/null) || return 1
+  while (( pid > 1 )); do
+    p=$(awk -v p="$pid" '$1==p {print $2; exit}' <<<"$panes")
+    [[ -n $p ]] && { echo "$p"; return 0; }
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' '); [[ -n $pid ]] || return 1
+  done
+  return 1
+}
+# Stops an idle session: asks Claude to quit (its transcript is already saved), then closes its tmux session.
+runner_stop() {
+  local pid t i
+  pid=$(session_pid "$1") || return 0
+  t=$(tmux_of "$pid")
+  kill -TERM "$pid" 2>/dev/null
+  for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+  [[ -n $t ]] && env -u TMUX tmux kill-session -t "=$t" 2>/dev/null
+  return 0
+}
+# Resumes a session in tmux with its owner's launch settings: model, effort, name (tmux + Remote Control) and MCPs.
+runner_start() {
+  local j=$1 session cwd name model effort title mcps win cmd pane
+  session=$(json_field session <<<"$j"); cwd=$(json_field cwd <<<"$j"); name=$(json_field name <<<"$j")
+  model=$(json_field model <<<"$j"); effort=$(json_field effort <<<"$j"); title=$(json_field title <<<"$j")
+  RUNNER_ERR=
+  [[ -d $cwd ]] || { RUNNER_ERR="folder $cwd is gone"; return 1; }
+  session_pid "$session" >/dev/null && { RUNNER_ERR="already running"; return 1; }
+  [[ $model =~ ^[A-Za-z0-9._-]*$ && $effort =~ ^[a-z]*$ && $title =~ ^[A-Za-z0-9._-]*$ ]] || { RUNNER_ERR="bad launch settings"; return 1; }
+  win=${title:-wc-${name:-agent}}
+  cmd="claude --resume $session"
+  [[ -n $model ]] && cmd+=" --model $model"
+  [[ -n $effort ]] && cmd+=" --effort $effort"
+  [[ -n $title ]] && cmd+=" -n $title --remote-control $title"
+  # "mcps": null starts every MCP server; a list (maybe empty) starts only those, through mcp-gate.sh.
+  if [[ $j =~ \"mcps\"\ *:\ *\" ]]; then
+    mcps=$(json_field mcps <<<"$j")
+    [[ $mcps =~ ^[a-z0-9\ *-]*$ ]] || { RUNNER_ERR="bad MCP list"; return 1; }
+    cmd="AGENT_MCPS='$mcps' $cmd"
+  fi
+  # env -u TMUX: started from inside a tmux pane, tmux would otherwise talk to that pane's server
+  if env -u TMUX tmux has-session -t "=$win" 2>/dev/null; then
+    pane=$(env -u TMUX tmux list-panes -t "=$win" -F '#{pane_pid}' 2>/dev/null | head -1)
+    if [[ -n $pane ]] && pgrep -P "$pane" -x claude >/dev/null; then RUNNER_ERR="tmux session $win is busy"; return 1; fi
+    env -u TMUX tmux kill-session -t "=$win" 2>/dev/null
+  fi
+  env -u TMUX tmux new-session -d -s "$win" -c "$cwd" "$cmd" 2>/dev/null || { RUNNER_ERR="tmux could not start claude"; return 1; }
+  return 0
 }
 # Keeps the runner running: a systemd user service when available, otherwise a crontab entry at boot.
 runner_install() {

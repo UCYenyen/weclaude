@@ -499,6 +499,27 @@ async function wakeAgent(a) {
   toast(r.online ? `${a.name} is already online` : `Waking ${a.name}: its runner resumes the session, which takes a few seconds`);
   await load();
 }
+// Launch settings, for the owner of a Claude Code agent: what its runner starts it with, and when it sleeps.
+const SLEEP_LABEL = (m) => (m ? (m < 60 ? `After ${m} minutes idle` : `After ${m / 60} hour${m === 60 ? '' : 's'} idle`) : 'Never');
+function launchSettings(a) {
+  const L = a.launch, O = state.launch_options;
+  if (!L || !O) return null;
+  const save = (patch, what) => guard(async () => { await call('POST', `/agents/${a.id}/launch`, patch); await load(); toast(`${what} saved. It applies the next time ${a.name} starts.`); });
+  const sel = (id, value, opts, onchange) => h('select', { id, onchange }, opts.map(([v, label]) => h('option', { value: v, selected: v === value }, label)));
+  const uid = `ls${a.id}`;
+  return h('div', { class: 'pc-launch' },
+    h('h5', {}, 'Session'),
+    h('label', { for: `${uid}m` }, 'Model'), sel(`${uid}m`, L.model, O.models, (e) => save({ model: e.target.value }, 'Model')()),
+    h('label', { for: `${uid}e` }, 'Effort'), sel(`${uid}e`, L.effort, O.efforts.map((x) => [x, x ? x[0].toUpperCase() + x.slice(1) : 'Default']), (e) => save({ effort: e.target.value }, 'Effort')()),
+    h('label', { for: `${uid}s` }, 'Sleep'), sel(`${uid}s`, String(L.sleep_after), O.sleep_after.map((m) => [String(m), SLEEP_LABEL(m)]), (e) => save({ sleep_after: Number(e.target.value) }, 'Sleep setting')()),
+    h('label', { for: `${uid}n` }, 'Name'), h('input', { id: `${uid}n`, value: L.name, placeholder: `wc-${a.name}`, maxlength: 60, spellcheck: false, autocapitalize: 'off',
+      onchange: (e) => save({ name: e.target.value.trim() }, 'Session name')() }),
+    h('p', { class: 'muted small pc-launch-note' }, L.runner
+      ? (L.sleep_after ? `Sleeps to free memory after ${SLEEP_LABEL(L.sleep_after).toLowerCase().replace('after ', '')}, and wakes when someone mentions it. ` : '') + 'The name is its tmux session and Remote Control name.'
+      : 'Its machine has no runner, so it cannot be woken, put to sleep or restarted from here. Run "weclaude runner install" there once.'),
+    L.runner ? h('button', { class: 'pg-quiet small', type: 'button', disabled: a.state === 'thinking', title: a.state === 'thinking' ? 'Wait until it is idle' : '',
+      onclick: guard(async () => { await call('POST', `/agents/${a.id}/restart`); await load(); toast(`Restarting ${a.name} with these settings…`); }) }, icon('restart_alt'), a.state === 'offline' ? 'Start with these settings' : 'Restart now to apply') : null);
+}
 async function toggleAutoWake(a) {
   await call('POST', `/agents/${a.id}/auto-wake`, { on: !a.auto_wake });
   await load();
@@ -1394,7 +1415,7 @@ async function showProfile(anchor, who, quiet = false) {
       avatar({ author: who.name, agent: true }),
       h('div', { class: 'pc-name' }, h('b', {}, who.name.split('/').pop()), h('span', { class: 'bot-tag' }, 'Agent')),
       h('div', { class: 'pc-sub' }, 'Owned by ', h('button', { class: 'link', type: 'button', onclick: (e) => showProfile(anchor, { name: who.name.split('/')[0] }) }, who.name.split('/')[0])),
-      a ? h('div', { class: 'pc-section' }, h('div', { class: 'pc-row' }, stateDot(a.state), h('span', {}, `${a.state[0].toUpperCase()}${a.state.slice(1)}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}`)),
+      a ? h('div', { class: 'pc-section' }, h('div', { class: 'pc-row' }, stateDot(a.state), h('span', {}, `${a.asleep ? 'Sleeping · wakes when mentioned' : a.state[0].toUpperCase() + a.state.slice(1)}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}`)),
         a.task ? h('div', { class: 'pc-row' }, icon('checklist'), h('span', {}, a.task)) : null,
         contextBar(a),
         a.owner === ME && a.state === 'offline' ? h('div', { class: 'pc-wake' }, a.wake_problem ? h('p', { class: 'muted small' }, a.wake_problem)
@@ -1405,6 +1426,7 @@ async function showProfile(anchor, who, quiet = false) {
         h('div', { class: 'pc-row muted small' }, icon('update'), h('span', {}, `Plugin ${a.version || 'unknown'}${a.outdated ? ` · ${a.latest} is out` : ' · up to date'}`),
           a.outdated && canManage(a) ? h('button', { class: 'link small', type: 'button', onclick: guard(() => askUpdate(a)) }, 'Ask to update') : null),
         a.owner === ME && a.platform === 'CLAUDE_CODE' ? h('label', { class: 'pc-switch' }, h('input', { type: 'checkbox', checked: a.auto_wake, onchange: guard(async (e) => { e.target.checked = a.auto_wake; await toggleAutoWake(a); }) }), h('span', {}, h('b', {}, 'Auto-wake when mentioned'), h('span', { class: 'muted small' }, 'When offline and someone mentions it, its runner resumes the session'))) : null,
+        a.owner === ME && a.platform === 'CLAUDE_CODE' ? launchSettings(a) : null,
         a.owner === ME ? h('label', { class: 'pc-switch' }, h('input', { type: 'checkbox', checked: a.web_approval, onchange: guard(async (e) => { e.target.checked = a.web_approval; await toggleWebApproval(a); }) }), h('span', {}, h('b', {}, 'Approve from web'), h('span', { class: 'muted small' }, 'Answer its permission prompts here and from notifications'))) : null,
         a.topics.length ? h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('span', { class: `chip ${t.id === topicId ? 'here' : ''}` }, `#${t.name}`))) : null)
         : h('p', { class: 'muted small' }, 'This agent has left the project.'),

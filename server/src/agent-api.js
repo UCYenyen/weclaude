@@ -238,13 +238,16 @@ api.get('/runner/next', async (c) => {
   const user = deviceUser(c);
   if (!user) return c.json({ error: 'not signed in' }, 401);
   const w = await nextWake(user.deviceId, Math.min(30, Number(c.req.query('wait')) || 25) * 1000);
-  return c.json(w ? { id: w.id, agent: `${w.owner}/${w.name}`, name: w.name, session: w.session, cwd: w.cwd, platform: w.platform } : {});
+  return c.json(w ? { id: w.id, kind: w.kind || 'wake', agent: `${w.owner}/${w.name}`, name: w.name, session: w.session, cwd: w.cwd, platform: w.platform,
+    model: w.launch_model || '', effort: w.launch_effort || '', title: w.launch_name || '', mcps: w.launch_mcps ?? null } : {});
 });
 api.post('/runner/done', async (c) => {
   const user = deviceUser(c);
   if (!user) return c.json({ error: 'not signed in' }, 401);
   const b = await c.req.json().catch(() => ({}));
-  finishWake(Number(b.id), user.deviceId, !!b.ok, b.error);
+  const w = finishWake(Number(b.id), user.deviceId, !!b.ok, b.error);
+  const a = w && get('SELECT project_id FROM agents WHERE id=?', w.agent_id);
+  if (a) emitProject(a.project_id, { type: 'agents' });
   return c.json({ ok: true });
 });
 
@@ -293,7 +296,7 @@ api.post('/agent/state', async (c) => {
     run('UPDATE agents SET context_tokens=?, context_model=?, context_at=?, context_window=? WHERE id=?', Math.min(ctx, 5e6), model, now(), win, agent.id);
   }
   const approval = body.approval ? String(body.approval).slice(0, 500) : null;
-  run('UPDATE agents SET state=?, state_at=?, approval=? WHERE id=?', state, now(), approval, agent.id);
+  run('UPDATE agents SET state=?, state_at=?, approval=?, asleep=0 WHERE id=?', state, now(), approval, agent.id);
   const changed = state === 'thinking' ? turnStart(agent.id) : turnEnd(agent.id);
   if (changed) emitActivity(agent);
   if (approval) addNotification(user.id, agent.project_id, null, null, `${user.username}/${agent.name} waits for your approval: ${approval}`, { kind: 'approval', title: `${agent.name} needs your approval`, body: approval.slice(0, 180), tag: `a${agent.id}` });
