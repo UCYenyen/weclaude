@@ -889,21 +889,10 @@ button.chip{background:var(--panel);font:inherit;font-size:12px}button.chip:hove
 @media (max-width:560px){.tok-list li{grid-template-columns:18px 1fr auto}.tok-list .ubar{grid-column:2/4;grid-row:2;min-width:0}}
 .tok-more .done-list .ic{color:var(--muted)}
 
-/* Project brief, pinned in the Memory tab */
-.brief-card{display:flex;flex-direction:column;gap:.5em;padding:.8em .9em;margin:.2em 0 1em;border:1px solid var(--line);border-radius:12px;background:var(--bg)}
-.brief-title{display:flex;align-items:center;gap:.45em}.brief-title>.ic{width:18px;height:18px;color:var(--accent-text)}.brief-title b{flex:1}
-.brief-edit{margin:-6px -6px -6px 0}
-.brief-preview{display:block;position:relative;width:100%;text-align:left;background:none;border:0;padding:0;color:inherit;font:inherit;cursor:pointer;max-height:9.5em;overflow:hidden;border-radius:8px}
-.brief-preview::after{content:'';position:absolute;left:0;right:0;bottom:0;height:3em;background:linear-gradient(transparent,var(--bg))}
-.brief-preview:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
-.brief-more{position:absolute;right:0;bottom:0;z-index:1;font-size:.85em;font-weight:600;color:var(--accent-text);background:var(--bg);padding-left:.4em}
+/* Proposal cards and review dialogs (skill drafts) */
 .brief-draft{display:flex;align-items:center;gap:.7em;padding:.6em .7em;border-radius:10px;background:var(--accent-soft)}.brief-draft>div{flex:1;min-width:0}
 .brief-review{max-height:50vh;overflow:auto;padding:.6em .8em;border:1px solid var(--line);border-radius:10px}
 .brief-current{margin-top:.6em}.brief-current summary{cursor:pointer;color:var(--muted);min-height:32px}
-.brief-form{display:flex;flex-direction:column;gap:.4em}.brief-text{width:100%;min-height:16em;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em;line-height:1.45;resize:vertical}
-.mem-head{margin:.2em 0 .2em}
-@media (pointer:coarse){.brief-text{font-size:16px}}
-
 /* Skill drafts */
 .skill-draft{margin:.2em 0 .7em}
 .skill-review h4{margin:1em 0 .2em}
