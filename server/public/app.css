@@ -903,3 +903,11 @@ button.chip{background:var(--panel);font:inherit;font-size:12px}button.chip:hove
 .brief-form{display:flex;flex-direction:column;gap:.4em}.brief-text{width:100%;min-height:16em;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em;line-height:1.45;resize:vertical}
 .mem-head{margin:.2em 0 .2em}
 @media (pointer:coarse){.brief-text{font-size:16px}}
+
+/* Skill drafts */
+.skill-draft{margin:.2em 0 .7em}
+.skill-review h4{margin:1em 0 .2em}
+.skill-rfile{border:1px solid var(--line);border-radius:10px;margin:.4em 0;overflow:hidden}
+.skill-rfile summary{display:flex;align-items:center;gap:.45em;min-height:40px;padding:0 .7em;cursor:pointer;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em}
+.skill-rfile summary .ic{width:16px;height:16px;color:var(--muted)}
+.skill-rfile pre{margin:0;max-height:40vh;overflow:auto;border-radius:0;border-top:1px solid var(--line)}

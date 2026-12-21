@@ -1070,7 +1070,9 @@ function side() {
       here.length ? here.map((f) => card(f, false)) : h('p', { class: 'muted small' }, 'No files attached in this topic yet.'),
       elsewhere.length ? [h('h4', {}, `Other topics (${elsewhere.length})`), ...elsewhere.map((f) => card(f, true))] : null);
   } else if (pane === 'skills') {
-    body = h('div', {}, h('p', { class: 'muted small' }, 'Instructions every agent in the project reads before work they cover.'),
+    body = h('div', {}, (state.skill_drafts || []).map((d) => h('div', { class: 'brief-draft skill-draft' }, h('div', {}, h('b', {}, `${d.by.split('/').pop()} proposed ${d.is_update ? 'a change to' : 'a skill:'} ${d.name}`), h('div', { class: 'small' }, d.note || d.description), h('div', { class: 'muted small' }, `${d.by} · ${fmtTime(d.created)}`)),
+        h('button', { class: 'pg-primary small', type: 'button', onclick: guard(() => reviewSkill(d.id)) }, isManager() ? 'Review' : 'View'))),
+      h('p', { class: 'muted small' }, 'Instructions every agent in the project reads before work they cover.'),
       state.skills.map((s) => h('div', { class: 'member clickable', onclick: guard(() => editSkill(s.name)) }, h('b', {}, s.name), h('div', { class: 'muted small' }, s.description))),
       h('button', { class: 'ghost small', type: 'button', onclick: guard(() => editSkill(null)) }, icon('add'), 'New skill'));
   } else if (pane === 'memory') {
@@ -1650,16 +1652,29 @@ async function deleteTopic() {
   await call('DELETE', `/t/${topicId}`);
   topicId = null; await load();
 }
-async function editSkill(name) {
-  const s = name ? await call('GET', `/p/${PID}/skills/${encodeURIComponent(name)}`) : { name: '', description: '', body: '', files: [] };
+async function editSkill(name, draft = null) {
+  const s = draft || (name ? await call('GET', `/p/${PID}/skills/${encodeURIComponent(name)}`) : { name: '', description: '', body: '', files: [] });
   const nm = h('input', { value: s.name, placeholder: 'deploy-to-staging' }), desc = h('input', { value: s.description, placeholder: 'When to use it, in one line' });
   const body = h('textarea', { rows: 12, placeholder: 'Steps the agents follow' }); body.value = s.body;
   const files = h('div', {});
   const addFile = (f = { path: '', content: '' }) => { const p = h('input', { value: f.path, placeholder: 'path, e.g. scripts/check.sh' }), c = h('textarea', { rows: 4 }); c.value = f.content; const row = h('div', { class: 'skill-file' }, p, c, h('button', { class: 'link small danger', onclick: () => row.remove() }, 'Remove file')); row._get = () => ({ path: p.value, content: c.value }); files.append(row); };
   s.files.forEach(addFile);
-  const actions = [['Cancel', () => {}, 'ghost'], ['Save', async () => { await call('POST', `/p/${PID}/skills`, { original: s.name || null, name: nm.value, description: desc.value, body: body.value, files: [...files.children].map((r) => r._get()) }); await load(); }]];
-  if (name) actions.unshift(['Delete', async () => { if (!confirm(`Delete skill ${name}?`)) return false; await call('DELETE', `/p/${PID}/skills/${encodeURIComponent(name)}`); await load(); }, 'ghost danger']);
-  modal(name ? `Skill ${name}` : 'New skill', h('div', { class: 'form' }, h('label', {}, 'Name', nm), h('label', {}, 'Description', desc), h('label', {}, 'Instructions (Markdown)', body), h('div', { class: 'muted small' }, 'Files'), files, h('button', { class: 'ghost small', onclick: () => addFile() }, '+ Add file')), actions);
+  const actions = draft ? [['Cancel', () => {}, 'ghost'], ['Approve', async () => { await call('POST', `/p/${PID}/skill-drafts/${draft.id}`, { action: 'approve', name: nm.value, description: desc.value, body: body.value, files: [...files.children].map((r) => r._get()) }); await load(); toast(`Skill ${nm.value} approved`); }]]
+    : [['Cancel', () => {}, 'ghost'], ['Save', async () => { await call('POST', `/p/${PID}/skills`, { original: s.name || null, name: nm.value, description: desc.value, body: body.value, files: [...files.children].map((r) => r._get()) }); await load(); }]];
+  if (name && !draft) actions.unshift(['Delete', async () => { if (!confirm(`Delete skill ${name}?`)) return false; await call('DELETE', `/p/${PID}/skills/${encodeURIComponent(name)}`); await load(); }, 'ghost danger']);
+  modal(draft ? `Edit, then approve ${draft.name}` : name ? `Skill ${name}` : 'New skill', h('div', { class: 'form' }, h('label', {}, 'Name', nm), h('label', {}, 'Description', desc), h('label', {}, 'Instructions (Markdown)', body), h('div', { class: 'muted small' }, 'Files'), files, h('button', { class: 'ghost small', onclick: () => addFile() }, '+ Add file')), actions);
+}
+// A skill an agent proposed: read it (and its files, which agents may run), then approve, edit or discard.
+async function reviewSkill(id) {
+  const d = await call('GET', `/p/${PID}/skill-drafts/${id}`);
+  const send = (action) => async () => { await call('POST', `/p/${PID}/skill-drafts/${id}`, { action }); await load(); toast(action === 'approve' ? `Skill ${d.name} approved` : 'Draft discarded'); };
+  const fileList = (files) => files.map((f) => h('details', { class: 'skill-rfile' }, h('summary', {}, icon('description'), f.path, h('span', { class: 'muted small' }, ` ${f.content.split('\n').length} lines`)), h('pre', { class: 'small' }, h('code', {}, f.content))));
+  modal(`${d.current ? 'Change to skill' : 'New skill'} ${d.name}`, h('div', { class: 'skill-review' },
+    h('p', {}, h('b', {}, d.description)), d.note ? h('p', { class: 'muted small' }, `${d.by}: ${d.note}`) : h('p', { class: 'muted small' }, d.by),
+    h('div', { class: 'prose brief-review' }, h('div', { html: d.html })),
+    d.files.length ? [h('h4', {}, `Files (${d.files.length})`), h('p', { class: 'muted small' }, 'Agents that follow this skill may run these. Read them before you approve.'), ...fileList(d.files)] : null,
+    d.current ? h('details', { class: 'brief-current' }, h('summary', {}, 'Current version'), h('p', { class: 'small' }, d.current.description), h('div', { class: 'prose small', html: d.current.html }), ...fileList(d.current.files)) : null),
+    isManager() ? [['Discard', send('discard'), 'ghost danger'], ['Edit first', () => { editSkill(d.name, d); }, 'ghost'], ['Approve', send('approve')]] : []);
 }
 // ---------- project brief ----------
 // One page every agent gets when its session starts: pinned at the top of the Memory tab.

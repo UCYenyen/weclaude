@@ -622,6 +622,7 @@ japi.get('/p/:pid/state', (c) => {
     friends: friendsOf(u.id).map((f) => f.username),
     agents,
     skills: all('SELECT name, description FROM skills WHERE project_id=? ORDER BY name', p.id),
+    skill_drafts: all('SELECT d.id, d.name, d.description, d.note, d.by_ AS by, d.created, EXISTS(SELECT 1 FROM skills s WHERE s.project_id=d.project_id AND s.name=d.name) AS is_update FROM skill_drafts d WHERE d.project_id=? ORDER BY d.created DESC', p.id),
     memory: all('SELECT name, description, corrects, created FROM memory WHERE project_id=? ORDER BY created DESC', p.id),
     brief: briefOf(p.id),
     files: all(`SELECT f.id, f.topic_id, f.name, f.size, f.mime, f.created, u.username AS author, ou.username AS owner, a.name AS agent_name, m.seq
@@ -1491,6 +1492,42 @@ japi.post('/p/:pid/skills', async (c) => {
   else id = Number(run('INSERT INTO skills(project_id, name, description, body, updated) VALUES(?,?,?,?,?)', p.id, name, description, body, now()).lastInsertRowid);
   run('DELETE FROM skill_files WHERE skill_id=?', id);
   for (const f of Array.isArray(b.files) ? b.files : []) if (f?.path && String(f.path).trim()) run('INSERT OR REPLACE INTO skill_files VALUES(?,?,?)', id, String(f.path).trim(), String(f.content || ''));
+  emitProject(p.id, { type: 'skills' });
+  return c.json({ ok: true });
+});
+// Skills agents propose (skill_propose) wait here until a maintainer or the owner approves or discards them.
+// Their files can be scripts that agents run, so only managers decide.
+japi.get('/p/:pid/skill-drafts/:id', (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  const d = get('SELECT * FROM skill_drafts WHERE id=? AND project_id=?', Number(c.req.param('id')), p.id);
+  if (!d) return bad(c, 'This draft was already handled', 404);
+  const cur = get('SELECT * FROM skills WHERE project_id=? AND name=?', p.id, d.name);
+  return c.json({ id: d.id, name: d.name, description: d.description, body: d.body, html: renderMarkdown(d.body), files: JSON.parse(d.files || '[]'), note: d.note, by: d.by_, created: d.created,
+    current: cur ? { description: cur.description, html: renderMarkdown(cur.body), files: all('SELECT path, content FROM skill_files WHERE skill_id=? ORDER BY path', cur.id) } : null });
+});
+japi.post('/p/:pid/skill-drafts/:id', async (c) => {
+  const p = projectFor(c, c.req.param('pid'));
+  if (!p) return bad(c, 'No such project', 404);
+  if (!isManager(p)) return bad(c, 'Only maintainers and the owner can approve skills', 403);
+  const d = get('SELECT * FROM skill_drafts WHERE id=? AND project_id=?', Number(c.req.param('id')), p.id);
+  if (!d) return bad(c, 'This draft was already handled', 404);
+  const b = await c.req.json().catch(() => ({}));
+  if (b.action === 'approve') {
+    // "Edit first" sends the edited skill along; otherwise the draft goes in as proposed.
+    const name = String(b.name ?? d.name).trim().toLowerCase(), description = String(b.description ?? d.description).trim().slice(0, 300), body = String(b.body ?? d.body);
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) return bad(c, 'Skill name: lowercase words joined by -');
+    if (!description || !body.trim()) return bad(c, 'A skill needs a description and instructions');
+    if (name !== d.name && get('SELECT 1 FROM skills WHERE project_id=? AND name=?', p.id, name)) return bad(c, `A skill named ${name} already exists`);
+    const files = Array.isArray(b.files) ? b.files : JSON.parse(d.files || '[]');
+    const old = get('SELECT id FROM skills WHERE project_id=? AND name=?', p.id, d.name);
+    let id;
+    if (old) { run('UPDATE skills SET name=?, description=?, body=?, updated=? WHERE id=?', name, description, body, now(), old.id); id = old.id; }
+    else id = Number(run('INSERT INTO skills(project_id, name, description, body, updated) VALUES(?,?,?,?,?)', p.id, name, description, body, now()).lastInsertRowid);
+    run('DELETE FROM skill_files WHERE skill_id=?', id);
+    for (const f of files) if (f?.path && String(f.path).trim()) run('INSERT OR REPLACE INTO skill_files VALUES(?,?,?)', id, String(f.path).trim(), String(f.content || ''));
+  } else if (b.action !== 'discard') return bad(c, 'action: approve or discard');
+  run('DELETE FROM skill_drafts WHERE id=?', d.id);
   emitProject(p.id, { type: 'skills' });
   return c.json({ ok: true });
 });
