@@ -40,7 +40,11 @@ function auth(c, needSession = true) {
   const agent = sessionAgent(user.id, session);
   // Only a request that says its version updates it: a bare poll must not blank it (blank reads as outdated).
   const version = (c.req.header('x-weclaude-version') || '').trim().slice(0, 20);
-  if (agent && version && version !== agent.version) run('UPDATE agents SET version=? WHERE id=?', version, agent.id);
+  if (agent && version && version !== agent.version) {
+    run('UPDATE agents SET version=? WHERE id=?', version, agent.id);
+    agent.version = version;
+    emitProject(agent.project_id, { type: 'agents' }); // so the Outdated badge clears without a page reload
+  }
   return { user, session, agent };
 }
 

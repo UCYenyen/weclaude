@@ -629,7 +629,8 @@ link_newest() {
   target=$(newest_install)
   [[ -n $target ]] || target=$1
   [[ -x $target/bin/weclaude ]] || return 0
-  mkdir -p "$HOME/.local/bin" && ln -s "$target/bin/weclaude" "$link.$$" && mv -Tf "$link.$$" "$link"
+  # ln -sfn, not mv -T: macOS mv has no -T, and the link never moved there.
+  mkdir -p "$HOME/.local/bin" && ln -sfn "$target/bin/weclaude" "$link"
 }
 
 # Downloads the latest published Antigravity plugin folder and installs it with agy.
@@ -662,6 +663,16 @@ cmd_reload() {
   cat "$root/instructions.md"
   echo
   "$root/bin/weclaude" status
+  # Say plainly whether the session must restart: only when its hooks are older than this version needs.
+  local start new
+  new=$(plugin_version "$root")
+  start=$(cat "$STATE_DIR/root-$SESSION" 2>/dev/null); start=${start:+$(plugin_version "$start")}
+  echo
+  if newer "$(sed -nE 's/^HOOKS_VERSION=(.*)/\1/p' "$root/bin/weclaude")" "$start"; then
+    echo "Updated to $new. Restart this session to load the new hooks."
+  else
+    echo "Updated to $new. No restart needed: the new rules above apply now."
+  fi
 }
 
 # The installed version, the version this session's hooks run, and the rules version weclaude reload loaded.
