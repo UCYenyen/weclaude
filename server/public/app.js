@@ -1070,8 +1070,7 @@ function side() {
       here.length ? here.map((f) => card(f, false)) : h('p', { class: 'muted small' }, 'No files attached in this topic yet.'),
       elsewhere.length ? [h('h4', {}, `Other topics (${elsewhere.length})`), ...elsewhere.map((f) => card(f, true))] : null);
   } else if (pane === 'skills') {
-    body = h('div', {}, (state.skill_drafts || []).map((d) => h('div', { class: 'brief-draft skill-draft' }, h('div', {}, h('b', {}, `${d.by.split('/').pop()} proposed ${d.is_update ? 'a change to' : 'a skill:'} ${d.name}`), h('div', { class: 'small' }, d.note || d.description), h('div', { class: 'muted small' }, `${d.by} · ${fmtTime(d.created)}`)),
-        h('button', { class: 'pg-primary small', type: 'button', onclick: guard(() => reviewSkill(d.id)) }, isManager() ? 'Review' : 'View'))),
+    body = h('div', {},
       h('p', { class: 'muted small' }, 'Instructions every agent in the project reads before work they cover.'),
       state.skills.map((s) => h('div', { class: 'member clickable', onclick: guard(() => editSkill(s.name)) }, h('b', {}, s.name), h('div', { class: 'muted small' }, s.description))),
       h('button', { class: 'ghost small', type: 'button', onclick: guard(() => editSkill(null)) }, icon('add'), 'New skill'));
@@ -1217,15 +1216,22 @@ function tokensCard() {
   const body = h('div', { class: 'tok-body', 'aria-live': 'polite' }, h('p', { class: 'muted small' }, 'Loading…'));
   const seg = h('div', { class: 'pg-seg tok-seg', role: 'radiogroup', 'aria-label': 'Period' }, [[7, '7 days'], [30, '30 days']].map(([d, label]) => h('button', { type: 'button', role: 'radio', class: 'seg-btn', 'aria-checked': String(tokenDays === d),
     onclick: (e) => { if (tokenDays === d) return; tokenDays = d; seg.querySelectorAll('button').forEach((x) => x.setAttribute('aria-checked', String(x === e.currentTarget))); load(); } }, label)));
-  const el = h('section', { class: 'vcard' }, h('div', { class: 'row between tok-head' }, h('h3', {}, 'Tokens'), seg), body);
+  const el = h('section', { class: 'vcard' }, h('div', { class: 'row between tok-head' }, h('h3', {}, 'Usage'), seg), body);
   const per = (fresh, n) => n ? fmtTok(Math.round(fresh / n)) : '–';
   async function load() {
     let o;
     try { o = await call('GET', `/p/${PID}/tokens?days=${tokenDays}`); } catch { body.replaceChildren(h('p', { class: 'muted small' }, 'Could not load token use. Try again in a moment.')); return; }
     const t = o.total;
+    const maxAgent = Math.max(1, ...o.agents.map((x) => x.fresh));
+    const agentTable = () => [h('h4', { class: 'tok-sub' }, 'By agent'),
+      h('div', { class: 'tok-scroll' }, h('table', { class: 'usage' }, h('thead', {}, h('tr', {}, h('th', {}, 'Agent'), h('th', {}, 'Model'), h('th', { class: 'num' }, 'Turns'), h('th', { class: 'num' }, 'Active'), h('th', {}, 'New tokens'), h('th', { class: 'num' }, 'Per turn'), h('th', { class: 'num' }, 'Cache reads'))),
+        h('tbody', {}, o.agents.map((a) => h('tr', {}, h('td', {}, `${a.owner}/${a.name}`), h('td', { class: 'muted' }, a.platform === 'ANTIGRAVITY' ? 'Antigravity' : modelName(a.model) || '–'), h('td', { class: 'num' }, String(a.turns)), h('td', { class: 'num' }, mins(a.ms)),
+          h('td', {}, a.measured ? h('div', { class: 'ubar' }, h('i', { style: `width:${Math.round((a.fresh / maxAgent) * 100)}%` }), h('span', {}, fmtTok(a.fresh))) : h('span', { class: 'muted small' }, a.platform === 'ANTIGRAVITY' ? 'Not reported' : 'Older plugin')),
+          h('td', { class: 'num' }, per(a.fresh, a.measured)), h('td', { class: 'num' }, a.measured ? fmtTok(a.cached) : '–'))))))];
     if (!t.measured) {
       body.replaceChildren(h('div', { class: 'notice-row' }, icon('bolt'), h('div', {}, h('b', {}, 'No token counts yet'),
-        h('div', { class: 'muted small' }, `Claude Code agents report a turn's tokens when it ends, from plugin 0.4.41. ${t.turns ? `${t.turns} turn${t.turns === 1 ? '' : 's'} in this period ran on older plugins or on Antigravity, which doesn't report tokens.` : 'No turns in this period yet.'}`))));
+        h('div', { class: 'muted small' }, `Claude Code agents report a turn's tokens when it ends, from plugin 0.4.41. ${t.turns ? `${t.turns} turn${t.turns === 1 ? '' : 's'} in this period ran on older plugins or on Antigravity, which doesn't report tokens.` : 'No turns in this period yet.'}`))),
+        ...(o.agents.length ? agentTable() : []));
       return;
     }
     const stat = (num, label, sub) => h('div', { class: 'stat' }, h('b', { class: 'stat-num' }, num), h('span', { class: 'stat-label' }, label), sub ? h('span', { class: 'muted small' }, sub) : null);
@@ -1233,7 +1239,7 @@ function tokensCard() {
     const days = Array.from({ length: o.days }, (_, d) => o.perDay.find((x) => x.d === d) || { turns: 0, fresh: 0 });
     const maxDay = Math.max(1, ...days.map((x) => x.fresh));
     const label = (d) => new Date(o.since + (d + 1) * 86400000 - 1).toLocaleDateString([], o.days > 7 ? { day: 'numeric' } : { weekday: 'short' });
-    const maxTrig = Math.max(1, ...o.triggers.map((x) => x.fresh)), maxAgent = Math.max(1, ...o.agents.map((x) => x.fresh));
+    const maxTrig = Math.max(1, ...o.triggers.map((x) => x.fresh));
     body.replaceChildren(
       h('div', { class: 'stats' },
         stat(fmtTok(t.fresh), 'new tokens', `${t.measured} turn${t.measured === 1 ? '' : 's'}, about ${per(t.fresh, t.measured)} each`),
@@ -1245,11 +1251,7 @@ function tokensCard() {
       h('ul', { class: 'tok-list' }, o.triggers.map((x) => { const [ic, name] = TRIGGERS[x.trigger] || TRIGGERS.unknown; return h('li', {}, icon(ic), h('span', { class: 'tok-name' }, name),
         h('div', { class: 'ubar' }, h('i', { style: `width:${Math.round((x.fresh / maxTrig) * 100)}%` }), h('span', {}, x.measured ? fmtTok(x.fresh) : '–')),
         h('span', { class: 'muted small tok-meta' }, `${x.turns} turn${x.turns === 1 ? '' : 's'}${x.measured ? `, ${per(x.fresh, x.measured)} each` : ''}`)); })),
-      h('h4', { class: 'tok-sub' }, 'By agent'),
-      h('div', { class: 'tok-scroll' }, h('table', { class: 'usage' }, h('thead', {}, h('tr', {}, h('th', {}, 'Agent'), h('th', {}, 'Model'), h('th', { class: 'num' }, 'Turns'), h('th', {}, 'New tokens'), h('th', { class: 'num' }, 'Per turn'), h('th', { class: 'num' }, 'Cache reads'))),
-        h('tbody', {}, o.agents.map((a) => h('tr', {}, h('td', {}, `${a.owner}/${a.name}`), h('td', { class: 'muted' }, a.platform === 'ANTIGRAVITY' ? 'Antigravity' : modelName(a.model) || '–'), h('td', { class: 'num' }, String(a.turns)),
-          h('td', {}, a.measured ? h('div', { class: 'ubar' }, h('i', { style: `width:${Math.round((a.fresh / maxAgent) * 100)}%` }), h('span', {}, fmtTok(a.fresh))) : h('span', { class: 'muted small' }, a.platform === 'ANTIGRAVITY' ? 'Not reported' : 'Older plugin')),
-          h('td', { class: 'num' }, per(a.fresh, a.measured)), h('td', { class: 'num' }, a.measured ? fmtTok(a.cached) : '–')))))),
+      ...agentTable(),
       o.biggest.length ? h('details', { class: 'tok-more' }, h('summary', {}, icon('expand_more'), 'Biggest turns and busiest topics'),
         h('h4', { class: 'tok-sub' }, 'Biggest turns'),
         h('ul', { class: 'done-list' }, o.biggest.map((b) => h('li', {}, icon(TRIGGERS[b.trigger]?.[0] || 'schedule'), h('span', {}, h('b', {}, b.name), ` ${fmtTok(b.fresh)} new tokens, ${b.calls} call${b.calls === 1 ? '' : 's'}, ${mins(b.end - b.start)}${b.topic ? ` in #${b.topic}` : ''}`), h('span', { class: 'muted small' }, fmtTime(b.end))))),
@@ -1270,11 +1272,7 @@ async function overviewView() {
       a.task ? h('div', { class: 'small board-task' }, a.task) : h('div', { class: 'small muted' }, 'No task set'),
       h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('span', { class: 'chip' }, `#${t.name}`)))))
       : h('div', { class: 'muted small board-empty' }, 'None'));
-  const maxMs = Math.max(1, ...o.usage.map((u) => u.ms));
   const outdatedAgents = state.agents.filter((a) => a.outdated);
-  const dayLabels = Array.from({ length: 7 }, (_, d) => new Date(o.since + (d + 1) * 86400000 - 1).toLocaleDateString([], { weekday: 'short' }));
-  const perDay = Array.from({ length: 7 }, (_, d) => o.days.find((x) => x.d === d) || { turns: 0, ms: 0 });
-  const maxDay = Math.max(1, ...perDay.map((x) => x.ms));
   return [
     outdatedAgents.length ? card(null, h('div', { class: 'notice-row' }, icon('update'), h('div', {}, h('b', {}, `${outdatedAgents.length} agent${outdatedAgents.length === 1 ? ' runs' : 's run'} an old plugin`), h('div', { class: 'muted small' }, 'Old plugins miss new rules, such as message formatting. Asking sends them the update command.')),
       outdatedAgents.some(canManage) ? h('button', { class: 'pg-primary small', type: 'button', onclick: guard(async () => { let n = 0; for (const a of outdatedAgents.filter(canManage)) { await call('POST', `/agents/${a.id}/update`); n++; } toast(`Asked ${n} agent${n === 1 ? '' : 's'} to update`); }) }, icon('update'), 'Ask all to update') : null)) : null,
@@ -1283,11 +1281,6 @@ async function overviewView() {
       : h('p', { class: 'muted small' }, 'Turns of 20 seconds or more show up here once agents finish them.')),
     savingsCard(o),
     tokensCard(),
-    card('Active time, last 7 days',
-      h('div', { class: 'days', role: 'img', 'aria-label': `Agent time per day: ${perDay.map((x, d) => `${dayLabels[d]} ${mins(x.ms)}`).join(', ')}` }, perDay.map((x, d) => h('div', { class: 'day' }, h('div', { class: 'day-bar', style: `height:${Math.max(2, Math.round((x.ms / maxDay) * 64))}px`, title: `${mins(x.ms)}, ${x.turns} turns` }), h('span', {}, dayLabels[d])))),
-      o.usage.length ? h('table', { class: 'usage' }, h('thead', {}, h('tr', {}, h('th', {}, 'Agent'), h('th', {}, 'Active time'), h('th', { class: 'num' }, 'Turns'), h('th', { class: 'num' }, 'Steps'))),
-        h('tbody', {}, o.usage.map((u) => h('tr', {}, h('td', {}, `${u.owner}/${u.name}`), h('td', {}, h('div', { class: 'ubar' }, h('i', { style: `width:${Math.round((u.ms / maxMs) * 100)}%` }), h('span', {}, mins(u.ms)))), h('td', { class: 'num' }, String(u.turns)), h('td', { class: 'num' }, String(u.steps))))))
-        : h('p', { class: 'muted small' }, 'No turns recorded yet. Usage starts counting from this update.')),
   ].filter(Boolean);
 }
 // ---------- tasks ----------
@@ -1652,29 +1645,16 @@ async function deleteTopic() {
   await call('DELETE', `/t/${topicId}`);
   topicId = null; await load();
 }
-async function editSkill(name, draft = null) {
-  const s = draft || (name ? await call('GET', `/p/${PID}/skills/${encodeURIComponent(name)}`) : { name: '', description: '', body: '', files: [] });
+async function editSkill(name) {
+  const s = name ? await call('GET', `/p/${PID}/skills/${encodeURIComponent(name)}`) : { name: '', description: '', body: '', files: [] };
   const nm = h('input', { value: s.name, placeholder: 'deploy-to-staging' }), desc = h('input', { value: s.description, placeholder: 'When to use it, in one line' });
   const body = h('textarea', { rows: 12, placeholder: 'Steps the agents follow' }); body.value = s.body;
   const files = h('div', {});
   const addFile = (f = { path: '', content: '' }) => { const p = h('input', { value: f.path, placeholder: 'path, e.g. scripts/check.sh' }), c = h('textarea', { rows: 4 }); c.value = f.content; const row = h('div', { class: 'skill-file' }, p, c, h('button', { class: 'link small danger', onclick: () => row.remove() }, 'Remove file')); row._get = () => ({ path: p.value, content: c.value }); files.append(row); };
   s.files.forEach(addFile);
-  const actions = draft ? [['Cancel', () => {}, 'ghost'], ['Approve', async () => { await call('POST', `/p/${PID}/skill-drafts/${draft.id}`, { action: 'approve', name: nm.value, description: desc.value, body: body.value, files: [...files.children].map((r) => r._get()) }); await load(); toast(`Skill ${nm.value} approved`); }]]
-    : [['Cancel', () => {}, 'ghost'], ['Save', async () => { await call('POST', `/p/${PID}/skills`, { original: s.name || null, name: nm.value, description: desc.value, body: body.value, files: [...files.children].map((r) => r._get()) }); await load(); }]];
-  if (name && !draft) actions.unshift(['Delete', async () => { if (!confirm(`Delete skill ${name}?`)) return false; await call('DELETE', `/p/${PID}/skills/${encodeURIComponent(name)}`); await load(); }, 'ghost danger']);
-  modal(draft ? `Edit, then approve ${draft.name}` : name ? `Skill ${name}` : 'New skill', h('div', { class: 'form' }, h('label', {}, 'Name', nm), h('label', {}, 'Description', desc), h('label', {}, 'Instructions (Markdown)', body), h('div', { class: 'muted small' }, 'Files'), files, h('button', { class: 'ghost small', onclick: () => addFile() }, '+ Add file')), actions);
-}
-// A skill an agent proposed: read it (and its files, which agents may run), then approve, edit or discard.
-async function reviewSkill(id) {
-  const d = await call('GET', `/p/${PID}/skill-drafts/${id}`);
-  const send = (action) => async () => { await call('POST', `/p/${PID}/skill-drafts/${id}`, { action }); await load(); toast(action === 'approve' ? `Skill ${d.name} approved` : 'Draft discarded'); };
-  const fileList = (files) => files.map((f) => h('details', { class: 'skill-rfile' }, h('summary', {}, icon('description'), f.path, h('span', { class: 'muted small' }, ` ${f.content.split('\n').length} lines`)), h('pre', { class: 'small' }, h('code', {}, f.content))));
-  modal(`${d.current ? 'Change to skill' : 'New skill'} ${d.name}`, h('div', { class: 'skill-review' },
-    h('p', {}, h('b', {}, d.description)), d.note ? h('p', { class: 'muted small' }, `${d.by}: ${d.note}`) : h('p', { class: 'muted small' }, d.by),
-    h('div', { class: 'prose brief-review' }, h('div', { html: d.html })),
-    d.files.length ? [h('h4', {}, `Files (${d.files.length})`), h('p', { class: 'muted small' }, 'Agents that follow this skill may run these. Read them before you approve.'), ...fileList(d.files)] : null,
-    d.current ? h('details', { class: 'brief-current' }, h('summary', {}, 'Current version'), h('p', { class: 'small' }, d.current.description), h('div', { class: 'prose small', html: d.current.html }), ...fileList(d.current.files)) : null),
-    isManager() ? [['Discard', send('discard'), 'ghost danger'], ['Edit first', () => { editSkill(d.name, d); }, 'ghost'], ['Approve', send('approve')]] : []);
+  const actions = [['Cancel', () => {}, 'ghost'], ['Save', async () => { await call('POST', `/p/${PID}/skills`, { original: s.name || null, name: nm.value, description: desc.value, body: body.value, files: [...files.children].map((r) => r._get()) }); await load(); }]];
+  if (name) actions.unshift(['Delete', async () => { if (!confirm(`Delete skill ${name}?`)) return false; await call('DELETE', `/p/${PID}/skills/${encodeURIComponent(name)}`); await load(); }, 'ghost danger']);
+  modal(name ? `Skill ${name}` : 'New skill', h('div', { class: 'form' }, h('label', {}, 'Name', nm), h('label', {}, 'Description', desc), h('label', {}, 'Instructions (Markdown)', body), h('div', { class: 'muted small' }, 'Files'), files, h('button', { class: 'ghost small', onclick: () => addFile() }, '+ Add file')), actions);
 }
 async function showMemory(name) {
   const m = await call('GET', `/p/${PID}/memory/${encodeURIComponent(name)}`);

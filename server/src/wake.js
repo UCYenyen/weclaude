@@ -2,6 +2,7 @@
 // lives on, which resumes the session in tmux. Only Claude Code sessions can be resumed this way.
 import { EventEmitter } from 'node:events';
 import { get, run, all, now } from './db.js';
+import { expectTurn } from './activity.js';
 const bus = new EventEmitter(); bus.setMaxListeners(0);
 export const RUNNER_FRESH_MS = 90 * 1000;
 export const runnerOnline = (deviceId) => { const d = deviceId && get('SELECT runner_seen FROM devices WHERE id=?', deviceId); return !!(d?.runner_seen && now() - d.runner_seen < RUNNER_FRESH_MS); };
@@ -44,7 +45,8 @@ export function launchArgs(a) {
 }
 export const SLEEP_AFTER = [0, 15, 30, 60, 120, 240];
 // kind: 'wake' resumes the session, 'sleep' stops an idle one, 'restart' does both so new settings apply.
-export function requestWake(a, byUser, reason, kind = 'wake') {
+export function requestWake(a, byUser, reason, kind = 'wake', topicId = null) {
+  if (kind !== 'sleep') expectTurn(a.id, topicId, byUser ? 'person' : null);
   const open = get('SELECT id FROM wakes WHERE agent_id=? AND done IS NULL AND created>?', a.id, now() - 10 * 60 * 1000);
   if (open) return open.id;
   const id = Number(run('INSERT INTO wakes(agent_id, device_id, by_user, reason, created, kind) VALUES(?,?,?,?,?,?)', a.id, a.device_id, byUser, String(reason || '').slice(0, 200), now(), kind).lastInsertRowid);

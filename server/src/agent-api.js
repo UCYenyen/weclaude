@@ -309,7 +309,7 @@ api.post('/agent/state', async (c) => {
     // (the newest message there before the turn); any other wake is 'system'; the rest were typed in the terminal.
     if (act?.start && act.end) {
       const last = act.woken && act.topic ? get('SELECT agent_id FROM messages WHERE topic_id=? AND created<=? AND kind<>\'system\' AND (agent_id IS NULL OR agent_id<>?) ORDER BY created DESC LIMIT 1', act.topic, act.start + 2000, agent.id) : null;
-      const trigger = !act.woken ? 'terminal' : !last ? 'system' : last.agent_id ? 'agent' : 'person';
+      const trigger = !act.woken ? 'terminal' : act.via || (!last ? 'system' : last.agent_id ? 'agent' : 'person');
       const n = (k) => (Number.isFinite(Number(body[k])) && body[k] !== undefined ? Math.max(0, Math.round(Number(body[k]))) : null);
       // Whole-turn tokens come from plugin 0.4.41; older clients send only the last reply's.
       const fresh = body.calls ? (n('in') || 0) + (n('cw') || 0) + (n('out') || 0) : Number(body.fresh) || null;

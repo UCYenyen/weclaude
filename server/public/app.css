@@ -889,14 +889,3 @@ button.chip{background:var(--panel);font:inherit;font-size:12px}button.chip:hove
 @media (max-width:560px){.tok-list li{grid-template-columns:18px 1fr auto}.tok-list .ubar{grid-column:2/4;grid-row:2;min-width:0}}
 .tok-more .done-list .ic{color:var(--muted)}
 
-/* Proposal cards and review dialogs (skill drafts) */
-.brief-draft{display:flex;align-items:center;gap:.7em;padding:.6em .7em;border-radius:10px;background:var(--accent-soft)}.brief-draft>div{flex:1;min-width:0}
-.brief-review{max-height:50vh;overflow:auto;padding:.6em .8em;border:1px solid var(--line);border-radius:10px}
-.brief-current{margin-top:.6em}.brief-current summary{cursor:pointer;color:var(--muted);min-height:32px}
-/* Skill drafts */
-.skill-draft{margin:.2em 0 .7em}
-.skill-review h4{margin:1em 0 .2em}
-.skill-rfile{border:1px solid var(--line);border-radius:10px;margin:.4em 0;overflow:hidden}
-.skill-rfile summary{display:flex;align-items:center;gap:.45em;min-height:40px;padding:0 .7em;cursor:pointer;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em}
-.skill-rfile summary .ic{width:16px;height:16px;color:var(--muted)}
-.skill-rfile pre{margin:0;max-height:40vh;overflow:auto;border-radius:0;border-top:1px solid var(--line)}

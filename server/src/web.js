@@ -622,7 +622,6 @@ japi.get('/p/:pid/state', (c) => {
     friends: friendsOf(u.id).map((f) => f.username),
     agents,
     skills: all('SELECT name, description FROM skills WHERE project_id=? ORDER BY name', p.id),
-    skill_drafts: all('SELECT d.id, d.name, d.description, d.note, d.by_ AS by, d.created, EXISTS(SELECT 1 FROM skills s WHERE s.project_id=d.project_id AND s.name=d.name) AS is_update FROM skill_drafts d WHERE d.project_id=? ORDER BY d.created DESC', p.id),
     memory: all('SELECT name, description, corrects, created FROM memory WHERE project_id=? ORDER BY created DESC', p.id),
     files: all(`SELECT f.id, f.topic_id, f.name, f.size, f.mime, f.created, u.username AS author, ou.username AS owner, a.name AS agent_name, m.seq
       FROM files f LEFT JOIN users u ON u.id=f.user_id LEFT JOIN agents a ON a.id=f.agent_id LEFT JOIN users ou ON ou.id=a.user_id LEFT JOIN messages m ON m.file_id=f.id
@@ -1325,9 +1324,6 @@ japi.get('/p/:pid/overview', (c) => {
   const p = projectFor(c, c.req.param('pid'));
   if (!p) return bad(c, 'No such project', 404);
   const day = 86400000, since = now() - 7 * day;
-  const usage = all(`SELECT a.id, us.username AS owner, a.name, COUNT(t.id) AS turns, COALESCE(SUM(t.end - t.start),0) AS ms, COALESCE(SUM(t.steps),0) AS steps, COALESCE(SUM(t.tokens),0) AS tokens
-    FROM agents a JOIN users us ON us.id=a.user_id LEFT JOIN turns t ON t.agent_id=a.id AND t.end>? WHERE a.project_id=? GROUP BY a.id HAVING turns>0 OR a.active=1 ORDER BY ms DESC`, since, p.id);
-  const days = all(`SELECT CAST((end - ?) / ? AS INTEGER) AS d, COUNT(*) AS turns, SUM(end - start) AS ms FROM turns WHERE project_id=? AND end>? GROUP BY d ORDER BY d`, since, day, p.id, since);
   const recent = all(`SELECT t.*, us.username AS owner, a.name, tp.name AS topic FROM turns t JOIN agents a ON a.id=t.agent_id JOIN users us ON us.id=a.user_id LEFT JOIN topics tp ON tp.id=t.topic_id
     WHERE t.project_id=? AND (t.end - t.start) >= 20000 ORDER BY t.end DESC LIMIT 15`, p.id);
   // Wakes: how many agents a message could have woken (online, in the topic) and how many it did.
@@ -1335,7 +1331,7 @@ japi.get('/p/:pid/overview', (c) => {
   // Silent turns: an agent woke up and finished without posting anything.
   const s = get(`SELECT COUNT(*) AS turns, SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM messages m JOIN topics tp ON tp.id=m.topic_id WHERE m.agent_id=t.agent_id AND tp.project_id=t.project_id AND m.created BETWEEN t.start AND t.end + 5000) THEN 1 ELSE 0 END) AS silent,
     SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM messages m JOIN topics tp ON tp.id=m.topic_id WHERE m.agent_id=t.agent_id AND tp.project_id=t.project_id AND m.created BETWEEN t.start AND t.end + 5000) THEN COALESCE(t.tokens,0) ELSE 0 END) AS silent_tokens FROM turns t WHERE t.project_id=? AND t.end>?`, p.id, since);
-  return c.json({ usage, days, since, recent, wakes: { ...w, saved: w.possible - w.woken }, silent: { turns: s.turns || 0, silent: s.silent || 0, tokens: s.silent_tokens || 0 } });
+  return c.json({ recent, wakes: { ...w, saved: w.possible - w.woken }, silent: { turns: s.turns || 0, silent: s.silent || 0, tokens: s.silent_tokens || 0 } });
 });
 
 // ---------- token use: where the tokens go, by agent, by what started the turn, by topic ----------
@@ -1491,42 +1487,6 @@ japi.post('/p/:pid/skills', async (c) => {
   else id = Number(run('INSERT INTO skills(project_id, name, description, body, updated) VALUES(?,?,?,?,?)', p.id, name, description, body, now()).lastInsertRowid);
   run('DELETE FROM skill_files WHERE skill_id=?', id);
   for (const f of Array.isArray(b.files) ? b.files : []) if (f?.path && String(f.path).trim()) run('INSERT OR REPLACE INTO skill_files VALUES(?,?,?)', id, String(f.path).trim(), String(f.content || ''));
-  emitProject(p.id, { type: 'skills' });
-  return c.json({ ok: true });
-});
-// Skills agents propose (skill_propose) wait here until a maintainer or the owner approves or discards them.
-// Their files can be scripts that agents run, so only managers decide.
-japi.get('/p/:pid/skill-drafts/:id', (c) => {
-  const p = projectFor(c, c.req.param('pid'));
-  if (!p) return bad(c, 'No such project', 404);
-  const d = get('SELECT * FROM skill_drafts WHERE id=? AND project_id=?', Number(c.req.param('id')), p.id);
-  if (!d) return bad(c, 'This draft was already handled', 404);
-  const cur = get('SELECT * FROM skills WHERE project_id=? AND name=?', p.id, d.name);
-  return c.json({ id: d.id, name: d.name, description: d.description, body: d.body, html: renderMarkdown(d.body), files: JSON.parse(d.files || '[]'), note: d.note, by: d.by_, created: d.created,
-    current: cur ? { description: cur.description, html: renderMarkdown(cur.body), files: all('SELECT path, content FROM skill_files WHERE skill_id=? ORDER BY path', cur.id) } : null });
-});
-japi.post('/p/:pid/skill-drafts/:id', async (c) => {
-  const p = projectFor(c, c.req.param('pid'));
-  if (!p) return bad(c, 'No such project', 404);
-  if (!isManager(p)) return bad(c, 'Only maintainers and the owner can approve skills', 403);
-  const d = get('SELECT * FROM skill_drafts WHERE id=? AND project_id=?', Number(c.req.param('id')), p.id);
-  if (!d) return bad(c, 'This draft was already handled', 404);
-  const b = await c.req.json().catch(() => ({}));
-  if (b.action === 'approve') {
-    // "Edit first" sends the edited skill along; otherwise the draft goes in as proposed.
-    const name = String(b.name ?? d.name).trim().toLowerCase(), description = String(b.description ?? d.description).trim().slice(0, 300), body = String(b.body ?? d.body);
-    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) return bad(c, 'Skill name: lowercase words joined by -');
-    if (!description || !body.trim()) return bad(c, 'A skill needs a description and instructions');
-    if (name !== d.name && get('SELECT 1 FROM skills WHERE project_id=? AND name=?', p.id, name)) return bad(c, `A skill named ${name} already exists`);
-    const files = Array.isArray(b.files) ? b.files : JSON.parse(d.files || '[]');
-    const old = get('SELECT id FROM skills WHERE project_id=? AND name=?', p.id, d.name);
-    let id;
-    if (old) { run('UPDATE skills SET name=?, description=?, body=?, updated=? WHERE id=?', name, description, body, now(), old.id); id = old.id; }
-    else id = Number(run('INSERT INTO skills(project_id, name, description, body, updated) VALUES(?,?,?,?,?)', p.id, name, description, body, now()).lastInsertRowid);
-    run('DELETE FROM skill_files WHERE skill_id=?', id);
-    for (const f of files) if (f?.path && String(f.path).trim()) run('INSERT OR REPLACE INTO skill_files VALUES(?,?,?)', id, String(f.path).trim(), String(f.content || ''));
-  } else if (b.action !== 'discard') return bad(c, 'action: approve or discard');
-  run('DELETE FROM skill_drafts WHERE id=?', d.id);
   emitProject(p.id, { type: 'skills' });
   return c.json({ ok: true });
 });

@@ -61,11 +61,17 @@ export function stepFromHook(raw) {
 
 const fresh = (t) => t && t.end == null;
 
+// A session the runner starts for a wake: its first turn counts as woken, for the topic or person that asked.
+const expected = new Map(); // agentId -> {topic, by, at}
+export const expectTurn = (agentId, topicId = null, by = null) => expected.set(agentId, { topic: topicId, by, at: Date.now() });
 // woken: the turn began because weclaude delivered a wake, not because someone typed in the agent's terminal.
 export function turnStart(agentId, topicId = null, woken = false) {
   const cur = turns.get(agentId);
+  const e = expected.get(agentId);
+  let via = null;
+  if (e && !fresh(cur)) { expected.delete(agentId); if (Date.now() - e.at < 900000) { woken = true; topicId = topicId ?? e.topic; via = e.by; } }
   if (fresh(cur)) { if (topicId && !cur.topic) cur.topic = topicId; if (woken) cur.woken = true; return false; }
-  turns.set(agentId, { start: Date.now(), end: null, topic: topicId ?? cur?.topic ?? null, woken, count: 0, steps: [] });
+  turns.set(agentId, { start: Date.now(), end: null, topic: topicId ?? (woken ? null : cur?.topic) ?? null, woken, via, count: 0, steps: [] });
   return true;
 }
 export function turnStep(agentId, step) {
@@ -90,7 +96,7 @@ export function turnTopic(agentId, topicId) {
 export function activityOf(agentId) {
   const t = turns.get(agentId);
   if (!t) return null;
-  return { start: t.start, end: t.end, topic: t.topic, woken: !!t.woken, count: t.count, steps: t.steps };
+  return { start: t.start, end: t.end, topic: t.topic, woken: !!t.woken, via: t.via || null, count: t.count, steps: t.steps };
 }
 export const forgetActivity = (agentId) => turns.delete(agentId);
 export const projectOfAgent = (agentId) => get('SELECT project_id FROM agents WHERE id=?', agentId)?.project_id;

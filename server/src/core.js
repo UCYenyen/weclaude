@@ -207,7 +207,7 @@ function queueWakes(topicId, recipients) {
     const a = agentRow(agentId);
     if (!online(a)) {
       // An offline agent reads its unread messages when its session starts again; one that opted in is woken when mentioned.
-      if (mention && a?.active && a.auto_wake && !wakeProblem(a)) requestWake(a, null, 'mentioned');
+      if (mention && a?.active && a.auto_wake && !wakeProblem(a)) requestWake(a, null, 'mentioned', 'wake', topicId);
       continue;
     }
     const cur = p.get(agentId) || { n: 0, mention: false, routed: false };

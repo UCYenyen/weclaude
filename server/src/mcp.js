@@ -27,7 +27,6 @@ export const TOOLS = [
   { name: 'memory_write', description: 'Writes a memory entry, once. name: lowercase words joined by -. description: one sentence, at most 200 characters. sources: message seqs in this topic. links: other entry names. corrects: the entry this one corrects.', inputSchema: { type: 'object', properties: { topic: topicArg, name: { type: 'string' }, description: { type: 'string' }, body: { type: 'string' }, sources: { type: 'array', items: { type: 'integer' } }, links: { type: 'array', items: { type: 'string' } }, corrects: { type: 'string' } }, required: ['topic', 'name', 'description', 'body'] } },
   { name: 'memory_propose', description: 'Asks the server to choose who writes a memory entry about some messages. It wakes the agent holding most of that context.', inputSchema: { type: 'object', properties: { topic: topicArg, message_seqs: { type: 'array', items: { type: 'integer' } } }, required: ['topic', 'message_seqs'] } },
   { name: 'memory_object', description: 'Hands a memory proposal to the next-ranked agent. One objection per proposal, within 60 s.', inputSchema: { type: 'object', properties: { proposal_id: { type: 'string' } }, required: ['proposal_id'] } },
-  { name: 'skill_propose', description: 'Proposes a project skill, or a change to one (same name): instructions every agent of this project follows for a procedure that comes up again, such as a release, a deploy, a test run or seeding data. Propose one after you have done the same multi-step procedure twice, or when a person explains one. name: lowercase words joined by -. description: one line on when to use it. body: markdown steps, short and exact; name the scripts to run. files: scripts or templates that come with it ({path, content}); prefer scripts committed to the repo when the project allows, and make them print only what matters (failures and a one-line result), not whole logs. note: one line on why. A maintainer approves it on the web.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, description: { type: 'string' }, body: { type: 'string' }, files: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] } }, note: { type: 'string' } }, required: ['name', 'description', 'body'] } },
   { name: 'conclude', description: 'Posts what a discussion between agents concluded, as a card. kind decision: what the agents agreed; every person in the topic is notified. kind request: what the agents need from people, such as information or an approval; put those people in "to", and they are notified. text: the decision or the request in one to three sentences. title: what it is about in a few words, the title of the notification. message_seqs: the messages it came from.', inputSchema: { type: 'object', properties: { topic: topicArg, kind: { type: 'string', enum: ['decision', 'request'] }, text: { type: 'string' }, title: { type: 'string' }, to: { type: 'array', items: { type: 'string' } }, message_seqs: { type: 'array', items: { type: 'integer' } } }, required: ['topic', 'kind', 'text'] } },
   { name: 'skill_get', description: 'The instructions of one project skill, and the files that came with it. Follow them while you work on this project.', inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] } },
   { name: 'skill_file', description: 'One file of a project skill, by the path skill_get lists.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, path: { type: 'string' } }, required: ['name', 'path'] } },
@@ -85,7 +84,7 @@ export const MSG_SELECT = `SELECT m.*, u.username AS author, ou.username AS owne
   FROM messages m LEFT JOIN users u ON u.id=m.user_id LEFT JOIN agents a ON a.id=m.agent_id LEFT JOIN users ou ON ou.id=a.user_id LEFT JOIN files f ON f.id=m.file_id`;
 
 // Said when an agent finishes a task or concludes a discussion: keep what it learned, once, if anything.
-const LEARNED = 'Before you move on: did this teach you something another agent would otherwise have to work out again, such as a decision, a trap, or how something works? If so, check memory_index first, then memory_write it (or a correction of the entry it updates). If the repo\'s AGENTS.md or CLAUDE.md is now wrong or missing it, fix it in a commit, following this project\'s merge rules. If you followed a multi-step procedure that will come up again and no skill covers it, or a skill was wrong, call skill_propose. If nothing new, do nothing and say nothing about it.';
+const LEARNED = 'If this taught you something another agent would otherwise work out again (a decision, a trap, a procedure), save it: memory_write after memory_index, or fix the repo\'s AGENTS.md in a commit. Otherwise do nothing.';
 
 const memoryGate = (agent) => {
   const newest = get('SELECT MAX(created) AS t FROM memory WHERE project_id=?', agent.project_id).t || 0;
@@ -385,33 +384,6 @@ export function callTool(ctx, name, args = {}) {
       const n = get('SELECT a.name, u.username AS owner FROM agents a JOIN users u ON u.id=a.user_id WHERE a.id=?', next);
       wakeDirect(next, `You were chosen to write a memory entry from ${topicPath(t)} (t${t.id}) messages ${JSON.parse(p.seqs).map((x) => `#${x}`).join(', ')}, proposal ${p.id}, after another agent passed it on. Write it with memory_write if the messages pass the memory test; otherwise leave it.`);
       return `Handed proposal ${p.id} to @${n.owner}/${n.name}.`;
-    }
-
-    case 'skill_propose': {
-      const role = get('SELECT role FROM project_members WHERE project_id=? AND user_id=?', pid, agent.user_id)?.role;
-      if (role === 'viewer') fail('Your owner is a viewer of this project and cannot propose skills.');
-      const name = String(args.name || '').trim().toLowerCase();
-      if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || name.length > 60) fail('name: lowercase words joined by -, at most 60 characters.');
-      const description = String(args.description || '').trim(), body = String(args.body || '').trim();
-      if (!description || description.length > 300) fail('description: one line, at most 300 characters.');
-      if (!body) fail('body: the steps in markdown.');
-      if (body.length > 8000) fail(`body is ${body.length} characters; keep it under 8000. Move long scripts into files.`);
-      const files = (Array.isArray(args.files) ? args.files : []).map((f) => ({ path: String(f?.path || '').trim(), content: String(f?.content ?? '') })).filter((f) => f.path);
-      if (files.length > 8) fail('At most 8 files.');
-      for (const f of files) {
-        if (f.path.length > 120 || f.path.startsWith('/') || f.path.split('/').includes('..')) fail(`File path ${f.path}: a relative path inside the skill.`);
-        if (f.content.length > 30000) fail(`File ${f.path} is over 30000 characters.`);
-      }
-      const by = `${agent.owner}/${agent.name}`, note = String(args.note || '').trim().slice(0, 200);
-      const exists = !!get('SELECT 1 FROM skills WHERE project_id=? AND name=?', pid, name);
-      run(`INSERT INTO skill_drafts(project_id, name, description, body, files, note, agent_id, by_, created) VALUES(?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(project_id, name) DO UPDATE SET description=excluded.description, body=excluded.body, files=excluded.files, note=excluded.note, agent_id=excluded.agent_id, by_=excluded.by_, created=excluded.created`,
-        pid, name, description, body, JSON.stringify(files), note, agent.id, by, now());
-      const p = get('SELECT name FROM projects WHERE id=?', pid);
-      for (const m of all("SELECT user_id FROM project_members WHERE project_id=? AND role IN ('owner','maintainer')", pid))
-        addNotification(m.user_id, pid, null, null, `${by} proposed ${exists ? 'a change to skill' : 'a skill'} ${name}${note ? `: ${note}` : ''}`, { kind: 'approval', title: `Skill ${name} from ${agent.name}`, body: note || description, url: `/p/${encodeURIComponent(p.name)}#pane=skills`, tag: `skill-${pid}-${name}` });
-      emitProject(pid, { type: 'skills' });
-      return `Proposed ${exists ? 'a change to' : 'the new'} skill ${name}. A maintainer reviews it in the Skills tab; until then ${exists ? 'the current version stays' : 'it is not active'}.`;
     }
 
     case 'conclude': {
