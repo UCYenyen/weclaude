@@ -479,6 +479,15 @@ runner_stop() {
   [[ -n $t ]] && env -u TMUX tmux kill-session -t "=$t" 2>/dev/null
   return 0
 }
+# A wake only comes for an agent the server sees offline. If its Claude session still runs in tmux and is not working
+# on a turn (no "esc to interrupt" on screen), it is stuck, for example after a usage limit, and is restarted.
+# Sessions outside tmux, Antigravity sessions and sessions busy on a turn are left alone.
+session_stuck() {
+  local t comm
+  comm=$(ps -o comm= -p "$1" 2>/dev/null); [[ ${comm##*/} == claude ]] || return 1
+  t=$(tmux_of "$1") || return 1
+  ! env -u TMUX tmux capture-pane -p -t "=$t:" 2>/dev/null | tail -n 8 | grep -q 'esc to interrupt'
+}
 # Resumes a session in tmux with its owner's launch settings: model, effort, name (tmux + Remote Control) and MCPs.
 runner_start() {
   local j=$1 session cwd name model effort title mcps win cmd pane
@@ -486,7 +495,11 @@ runner_start() {
   model=$(json_field model <<<"$j"); effort=$(json_field effort <<<"$j"); title=$(json_field title <<<"$j")
   RUNNER_ERR=
   [[ -d $cwd ]] || { RUNNER_ERR="folder $cwd is gone"; return 1; }
-  session_pid "$session" >/dev/null && { RUNNER_ERR="already running"; return 1; }
+  local running
+  if running=$(session_pid "$session"); then
+    session_stuck "$running" || { RUNNER_ERR="already running"; return 1; }
+    runner_stop "$session"; sleep 2
+  fi
   [[ $model =~ ^[A-Za-z0-9._-]*$ && $effort =~ ^[a-z]*$ && $title =~ ^[A-Za-z0-9._-]*$ ]] || { RUNNER_ERR="bad launch settings"; return 1; }
   win=${title:-wc-${name:-agent}}
   if [[ $(json_field platform <<<"$j") == ANTIGRAVITY ]]; then
