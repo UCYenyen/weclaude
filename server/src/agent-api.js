@@ -241,7 +241,7 @@ api.post('/agent/guard', async (c) => {
 api.get('/runner/next', async (c) => {
   const user = deviceUser(c);
   if (!user) return c.json({ error: 'not signed in' }, 401);
-  const w = await nextWake(user.deviceId, Math.min(30, Number(c.req.query('wait')) || 25) * 1000);
+  const w = await nextWake(user.deviceId, Math.min(30, Number(c.req.query('wait')) || 25) * 1000, String(c.req.query('kinds') || '').split(',').includes('interrupt'));
   return c.json(w ? { id: w.id, kind: w.kind || 'wake', agent: `${w.owner}/${w.name}`, name: w.name, session: w.session, cwd: w.cwd, platform: w.platform,
     ...launchArgs(w), title: w.launch_name || '', mcps: w.launch_mcps ?? null } : {});
 });
@@ -300,7 +300,7 @@ api.post('/agent/state', async (c) => {
     run('UPDATE agents SET context_tokens=?, context_model=?, context_at=?, context_window=? WHERE id=?', Math.min(ctx, 5e6), model, now(), win, agent.id);
   }
   const approval = body.approval ? String(body.approval).slice(0, 500) : null;
-  run('UPDATE agents SET state=?, state_at=?, approval=?, asleep=0 WHERE id=?', state, now(), approval, agent.id);
+  run(`UPDATE agents SET state=?, state_at=?, approval=?, asleep=0${state === 'idle' ? ', stop_at=NULL' : ''} WHERE id=?`, state, now(), approval, agent.id);
   const changed = state === 'thinking' ? turnStart(agent.id) : turnEnd(agent.id);
   if (changed) emitActivity(agent);
   if (approval) addNotification(user.id, agent.project_id, null, null, `${user.username}/${agent.name} waits for your approval: ${approval}`, { kind: 'approval', title: `${agent.name} needs your approval`, body: approval.slice(0, 180), tag: `a${agent.id}` });
@@ -337,6 +337,8 @@ api.post('/agent/activity', async (c) => {
   const { agent, err } = auth(c);
   if (err) return err;
   if (!agent) return c.body(null, 204);
+  // Its owner pressed Stop: the hook refuses the agent's next tool call, which ends the turn.
+  if (agent.stop_at && now() - agent.stop_at < 10 * 60 * 1000) return c.text('stop');
   const step = stepFromHook((await c.req.text()).slice(0, 200000));
   if (!step) return c.body(null, 204);
   // A new tool call means any permission request before it was answered in the terminal.

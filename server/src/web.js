@@ -608,7 +608,7 @@ japi.get('/p/:pid/state', (c) => {
     topics: all('SELECT topic_id FROM agent_topics WHERE agent_id=?', a.id).map((r) => r.topic_id), version: a.version,
     latest: latestVersion(a.platform), outdated: outdated(a), helper_of: a.spawned_by ? get('SELECT name FROM agents WHERE id=?', a.spawned_by)?.name || null : null, web_approval: !!a.web_approval,
     context: a.context_tokens ? { tokens: a.context_tokens, max: Math.max(a.context_window || 0, contextMax(a.context_model), a.context_tokens > 200000 ? 1000000 : 0), model: a.context_model, at: a.context_at } : null,
-    vacation: !!a.vacation, vacation_at: a.vacation ? a.vacation_at : null,
+    vacation: !!a.vacation, vacation_at: a.vacation ? a.vacation_at : null, stopping: !!a.stop_at && agentState(a) === 'thinking' && now() - a.stop_at < 10 * 60 * 1000,
     auto_wake: !!a.auto_wake, wake_problem: a.user_id === u.id ? wakeProblem(a) : undefined, asleep: !!a.asleep && agentState(a) === 'offline',
     launch: a.user_id === u.id ? { model: a.launch_model || '', effort: a.launch_effort || '', name: a.launch_name || '', sleep_after: a.sleep_after || 0, runner: !!a.device_id && runnerOnline(a.device_id) } : undefined,
     last_wake: a.user_id === u.id ? get('SELECT created, done, ok, error FROM wakes WHERE agent_id=? ORDER BY id DESC LIMIT 1', a.id) || null : undefined,
@@ -1120,6 +1120,18 @@ japi.post('/agents/:id/wake', (c) => {
   requestWake(a, c.get('user').id, 'woken on the web');
   emitProject(a.project_id, { type: 'agents' });
   return c.json({ ok: true, requested: true });
+});
+// Stop: ends the agent's running turn now. Its runner presses Esc in the agent's terminal, and the agent's next
+// tool call is refused, so a session the runner cannot reach still stops at its next step. The session stays open.
+japi.post('/agents/:id/stop', (c) => {
+  const { a, err } = managedAgent(c, c.req.param('id'));
+  if (err) return err;
+  if (agentState(a) !== 'thinking') return c.json({ ok: true, idle: true });
+  run('UPDATE agents SET stop_at=? WHERE id=?', now(), a.id);
+  const canInterrupt = !wakeProblem(a) && !!get('SELECT runner_interrupts FROM devices WHERE id=?', a.device_id)?.runner_interrupts;
+  const runner = canInterrupt && !!requestWake(a, c.get('user').id, `stopped by ${c.get('user').username}`, 'interrupt');
+  emitProject(a.project_id, { type: 'agents' });
+  return c.json({ ok: true, runner });
 });
 // Vacation mode: the owner takes the agent fully offline. Nothing wakes it (mentions, auto-wake, routing,
 // schedules, tasks, other agents, other people) and a running session is stopped, until its owner wakes it.

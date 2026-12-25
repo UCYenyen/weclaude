@@ -2,7 +2,7 @@
 // lives on, which resumes the session in tmux. Only Claude Code sessions can be resumed this way.
 import { EventEmitter } from 'node:events';
 import { get, run, all, now } from './db.js';
-import { expectTurn } from './activity.js';
+import { expectTurn, turnEnd } from './activity.js';
 const bus = new EventEmitter(); bus.setMaxListeners(0);
 export const RUNNER_FRESH_MS = 90 * 1000;
 export const runnerOnline = (deviceId) => { const d = deviceId && get('SELECT runner_seen FROM devices WHERE id=?', deviceId); return !!(d?.runner_seen && now() - d.runner_seen < RUNNER_FRESH_MS); };
@@ -44,23 +44,29 @@ export function launchArgs(a) {
   return { model: level ? `${f[0]}-${level}` : f[0], effort: level }; // agy also takes the level as --effort
 }
 export const SLEEP_AFTER = [0, 15, 30, 60, 120, 240];
-// kind: 'wake' resumes the session, 'sleep' stops an idle one, 'restart' does both so new settings apply.
+// An interrupt the runner has not picked up within a minute is dropped: by then the turn may be long over.
+const INTERRUPT_MS = 60 * 1000;
+// kind: 'wake' resumes the session, 'sleep' stops an idle one, 'restart' does both so new settings apply,
+// 'interrupt' ends the running turn now (Esc in its terminal) and keeps the session. Interrupts jump the queue.
 // An agent on vacation is never woken or restarted; only its owner ends the vacation (POST /agents/:id/vacation).
 export function requestWake(a, byUser, reason, kind = 'wake', topicId = null) {
-  if (a.vacation && kind !== 'sleep') return null;
-  if (kind !== 'sleep') expectTurn(a.id, topicId, byUser ? 'person' : null);
-  const open = get('SELECT id FROM wakes WHERE agent_id=? AND done IS NULL AND created>?', a.id, now() - 10 * 60 * 1000);
+  const interrupt = kind === 'interrupt';
+  if (a.vacation && kind !== 'sleep' && !interrupt) return null;
+  if (kind === 'wake' || kind === 'restart') expectTurn(a.id, topicId, byUser ? 'person' : null);
+  const open = get(`SELECT id FROM wakes WHERE agent_id=? AND done IS NULL AND created>? AND (kind='interrupt')=?`, a.id, now() - (interrupt ? INTERRUPT_MS : 10 * 60 * 1000), interrupt ? 1 : 0);
   if (open) return open.id;
   const id = Number(run('INSERT INTO wakes(agent_id, device_id, by_user, reason, created, kind) VALUES(?,?,?,?,?,?)', a.id, a.device_id, byUser, String(reason || '').slice(0, 200), now(), kind).lastInsertRowid);
   bus.emit(`d${a.device_id}`);
   return id;
 }
 // The runner's long poll: the next request for this device, or null after waitMs.
-export function nextWake(deviceId, waitMs) {
-  run('UPDATE devices SET runner_seen=? WHERE id=?', now(), deviceId);
+// Interrupts go only to runners that say they handle them (?kinds=interrupt, plugin 0.4.48+): an older runner
+// would treat one as a wake.
+export function nextWake(deviceId, waitMs, interrupts = false) {
+  run('UPDATE devices SET runner_seen=?, runner_interrupts=? WHERE id=?', now(), interrupts ? 1 : 0, deviceId);
   const pick = () => {
     const w = get(`SELECT w.id, w.kind, a.id AS agent_id, a.name, a.session, a.cwd, a.platform, a.launch_model, a.launch_effort, a.launch_name, a.launch_mcps, u.username AS owner FROM wakes w JOIN agents a ON a.id=w.agent_id JOIN users u ON u.id=a.user_id
-      WHERE w.device_id=? AND w.picked IS NULL AND w.created>? ORDER BY w.id LIMIT 1`, deviceId, now() - 10 * 60 * 1000);
+      WHERE w.device_id=? AND w.picked IS NULL AND w.created>? AND (w.kind<>'interrupt' OR (? AND w.created>?)) ORDER BY w.kind='interrupt' DESC, w.id LIMIT 1`, deviceId, now() - 10 * 60 * 1000, interrupts ? 1 : 0, now() - INTERRUPT_MS);
     if (w) run('UPDATE wakes SET picked=? WHERE id=?', now(), w.id);
     return w || null;
   };
@@ -71,6 +77,11 @@ export function nextWake(deviceId, waitMs) {
 export function finishWake(id, deviceId, ok, error) {
   run('UPDATE wakes SET done=?, ok=?, error=? WHERE id=? AND device_id=?', now(), ok ? 1 : 0, ok ? null : String(error || '').slice(0, 300), id, deviceId);
   const w = get('SELECT agent_id, kind FROM wakes WHERE id=? AND device_id=?', id, deviceId);
+  // Esc reached the session: its turn is over, and Claude Code runs no Stop hook for an interrupted turn.
+  if (w?.kind === 'interrupt') {
+    if (ok) { run(`UPDATE agents SET state='idle', state_at=?, stop_at=NULL WHERE id=?`, now(), w.agent_id); turnEnd(w.agent_id); }
+    return w;
+  }
   // A woken session counts as active from now, so it is not put back to sleep before it reads why it was woken.
   if (w && ok) run('UPDATE agents SET asleep=?, state_at=? WHERE id=?', w.kind === 'sleep' ? 1 : 0, now(), w.agent_id);
   return w;

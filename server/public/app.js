@@ -133,6 +133,8 @@ function agentMenu(a) {
   const here = topicById(topicId), inHere = a.topics.includes(topicId);
   const others = a.topics.filter((id) => id !== topicId && topicById(id));
   return [
+    a.state === 'thinking' && canManage(a) && !a.stopping ? { icon: 'stop_circle', label: 'Stop now', hint: 'Ends what it is doing; the session stays open', run: () => stopAgent(a) } : null,
+    a.state === 'thinking' && canManage(a) && !a.stopping ? '-' : null,
     here && !inHere ? { icon: 'group_add', label: `Add to #${here.name}`, run: () => addAgent(a, topicId) } : null,
     here && !inHere && others.length ? { icon: 'swap_horiz', label: others.length === 1 ? `Move here from #${topicById(others[0]).name}` : `Move to #${here.name}…`, run: () => (others.length === 1 ? moveAgent(a, others[0], topicId) : dropAgentOnTopic(a.id, topicId)) } : null,
     here && inHere ? { icon: 'close', label: `Remove from #${here.name}`, run: () => removeAgent(a, topicId) } : null,
@@ -506,6 +508,13 @@ async function setVacation(a, on) {
 }
 const agentStatus = (a) => (a.vacation ? 'on vacation' : a.asleep ? 'sleeping' : a.state);
 const agentDot = (a) => (a.vacation ? h('span', { class: 'vac-dot', title: 'On vacation' }, icon('flight')) : stateDot(a.state));
+// Stop: ends the agent's running turn at once (Esc in its terminal); without a runner it stops at its next step.
+async function stopAgent(a) {
+  const r = await call('POST', `/agents/${a.id}/stop`);
+  toast(r.idle ? `${a.name} is not working right now` : r.runner ? `Stopping ${a.name}` : `${a.name} stops at its next step. Its machine has no runner, so it cannot be stopped mid-step`);
+  await load();
+}
+const stopButton = (a, label) => h('button', { class: 'stop-btn', type: 'button', disabled: a.stopping, 'aria-label': `Stop ${a.name}`, title: `Stop ${a.name}: ends what it is doing now`, onclick: guard(() => stopAgent(a)) }, icon('stop_circle'), a.stopping ? 'Stopping…' : label);
 async function wakeAgent(a) {
   const r = await call('POST', `/agents/${a.id}/wake`);
   toast(r.online ? `${a.name} is already online` : `Waking ${a.name}: its runner resumes the session, which takes a few seconds`);
@@ -848,7 +857,8 @@ function renderActivity() {
   els.working.hidden = false;
   els.working.replaceChildren(...[
     working.length ? h('span', { class: 'working-line' }, h('span', { class: 'dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
-      ...working.flatMap((a, i) => [i ? (i === working.length - 1 ? ' and ' : ', ') : '', nameBtn(a), subagents(a) ? h('span', { class: 'muted' }, ` (+${subagents(a)} subagent${subagents(a) === 1 ? '' : 's'})`) : '']), working.length === 1 ? ' is working…' : ' are working…') : null,
+      ...working.flatMap((a, i) => [i ? (i === working.length - 1 ? ' and ' : ', ') : '', nameBtn(a), subagents(a) ? h('span', { class: 'muted' }, ` (+${subagents(a)} subagent${subagents(a) === 1 ? '' : 's'})`) : '']), working.length === 1 ? ' is working…' : ' are working…',
+      ...working.filter(canManage).map((a) => stopButton(a, working.length === 1 ? 'Stop' : `Stop ${a.name}`))) : null,
     waiting.length ? h('span', { class: 'working-line warn' }, icon('lock'), ...waiting.flatMap((a, i) => [i ? ', ' : '', nameBtn(a)]), ' waiting for approval') : null].filter(Boolean));
 }
 setInterval(() => {
@@ -1531,6 +1541,7 @@ async function showProfile(anchor, who, quiet = false) {
       h('div', { class: 'pc-sub' }, 'Owned by ', h('button', { class: 'link', type: 'button', onclick: (e) => showProfile(anchor, { name: who.name.split('/')[0] }) }, who.name.split('/')[0])),
       a ? h('div', { class: 'pc-section' }, h('div', { class: 'pc-row' }, agentDot(a), h('span', {}, `${a.vacation ? `On vacation · only ${a.owner === ME ? 'you' : a.owner} can wake it` : a.asleep ? 'Sleeping · wakes when mentioned' : a.state[0].toUpperCase() + a.state.slice(1)}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}`)),
         a.task ? h('div', { class: 'pc-row' }, icon('checklist'), h('span', {}, a.task)) : null,
+        a.state === 'thinking' && canManage(a) ? h('div', { class: 'pc-row' }, stopButton(a, 'Stop now')) : null,
         contextBar(a),
         a.owner === ME && a.vacation ? h('div', { class: 'pc-wake' }, h('button', { class: 'pg-primary small', type: 'button', onclick: guard(() => setVacation(a, false)) }, icon('flight_land'), 'Wake up'),
           h('span', { class: 'muted small' }, `On vacation since ${fmtTime(a.vacation_at)}`))

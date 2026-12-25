@@ -22,6 +22,7 @@ LOGIN_POLL_S=3
 RECONNECT_S=10
 RELEASE_URL=https://weclaude.bryanfd.site/release
 UPDATE_CHECK_MIN=10
+STOP_MARK_MIN=5
 # The version whose hooks.json the running code expects. Raise it whenever hooks.json changes, so sessions with older hooks are told to restart.
 HOOKS_VERSION=0.4.31
 PLUGIN_ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
@@ -291,6 +292,8 @@ cmd_state() {
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
   [[ -n $session ]] && SESSION=$session
+  # A turn that ended, or a new prompt, makes an unused Stop mark stale.
+  [[ -n $SESSION ]] && { [[ $state == idle ]] || [[ $(json_field hook_event_name <<<"$input") == UserPromptSubmit ]]; } && rm -f "$STATE_DIR/stop-$SESSION"
   if [[ $PLATFORM == ANTIGRAVITY ]]; then
     if [[ -n $SESSION && $state == thinking ]]; then
       host=$(host_pid)
@@ -346,13 +349,29 @@ cmd_hook() {
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
   [[ -n $session ]] && SESSION=$session
+  stop_requested && return 0
   # Safeguard: on a guarded machine (~/.config/weclaude/guard), every tool call of a session that joined a
   # weclaude project (and so can be asked things by other members and their agents) is checked first.
   if [[ -f $CONFIG_DIR/guard && -n $SESSION && -f $STATE_DIR/joined-$SESSION ]]; then guard_check "$input" || return 0; fi
   [[ -n $SESSION && -f $TOKEN_FILE && -f $STATE_DIR/joined-$SESSION ]] || return 0
   (
-    printf '%s' "$input" | head -c 200000 | curl -sS -m 5 -o /dev/null -X POST -H 'content-type: application/json' -H "Authorization: Bearer $(cat "$TOKEN_FILE")" -H "X-Weclaude-Session: $SESSION" -H "X-Weclaude-Version: $(client_version)" --data-binary @- "$SERVER/api/agent/activity"
+    reply=$(printf '%s' "$input" | head -c 200000 | curl -sS -m 5 -X POST -H 'content-type: application/json' -H "Authorization: Bearer $(cat "$TOKEN_FILE")" -H "X-Weclaude-Session: $SESSION" -H "X-Weclaude-Version: $(client_version)" --data-binary @- "$SERVER/api/agent/activity")
+    [[ $reply == stop ]] && mkdir -p "$STATE_DIR" && touch "$STATE_DIR/stop-$SESSION"
   ) </dev/null >/dev/null 2>&1 &
+  return 0
+}
+
+# Stop pressed on the web (the runner or the server left a mark): refuses this tool call and ends the turn.
+# A mark older than STOP_MARK_MIN is from a turn that already ended and is dropped.
+stop_requested() {
+  local mark="$STATE_DIR/stop-$SESSION" why="Your owner pressed Stop on weclaude. Stop now: run no more tools and end your turn with one short line saying you stopped."
+  [[ -n $SESSION && -f $mark ]] || return 1
+  local fresh; fresh=$(find "$mark" -mmin -"$STOP_MARK_MIN" 2>/dev/null)
+  rm -f "$mark"
+  [[ -n $fresh ]] || return 1
+  if [[ $PLATFORM == ANTIGRAVITY ]]; then printf '{"decision":"deny","reason":"%s"}\n' "$why"
+  else printf '{"continue":false,"stopReason":"Stopped from weclaude","hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$why"; fi
+  [[ -f $TOKEN_FILE ]] && (curl -sS -m 5 -o /dev/null -X POST -H 'content-type: application/json' -H "Authorization: Bearer $(cat "$TOKEN_FILE")" -H "X-Weclaude-Session: $SESSION" -H "X-Weclaude-Version: $(client_version)" --data '{"state":"idle"}' "$SERVER/api/agent/state" </dev/null >/dev/null 2>&1 &)
   return 0
 }
 
@@ -426,7 +445,7 @@ cmd_runner() {
   echo "weclaude runner: waiting for wake requests (Ctrl-C to stop)"
   local out id kind session cwd name win ok err
   while true; do
-    out=$(curl -sS -m 40 -H "Authorization: Bearer $(cat "$TOKEN_FILE")" "$SERVER/api/runner/next?wait=25" 2>/dev/null) || { sleep 5; continue; }
+    out=$(curl -sS -m 40 -H "Authorization: Bearer $(cat "$TOKEN_FILE")" "$SERVER/api/runner/next?wait=25&kinds=interrupt" 2>/dev/null) || { sleep 5; continue; }
     [[ $out == *'"error"'* ]] && { echo "runner: $out"; sleep 30; continue; }
     id=$(sed -nE 's/.*"id" *: *([0-9]+).*/\1/p' <<<"$out")
     [[ -n $id ]] || continue
@@ -437,6 +456,7 @@ cmd_runner() {
     else
       case $kind in
         sleep) runner_stop "$session" || { ok=false; err=$RUNNER_ERR; } ;;
+        interrupt) runner_interrupt "$session" || { ok=false; err=$RUNNER_ERR; } ;;
         restart) runner_stop "$session"; sleep 2; runner_start "$out" || { ok=false; err=$RUNNER_ERR; } ;;
         *) runner_start "$out" || { ok=false; err=$RUNNER_ERR; } ;;
       esac
@@ -477,6 +497,18 @@ runner_stop() {
   for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
   kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
   [[ -n $t ]] && env -u TMUX tmux kill-session -t "=$t" 2>/dev/null
+  return 0
+}
+# Stop from the web: marks the session so its next tool call is refused, and presses Esc in its tmux pane, which
+# ends the running turn at once. Without tmux the mark alone stops it at its next tool call.
+runner_interrupt() {
+  local pid t
+  RUNNER_ERR=
+  mkdir -p "$STATE_DIR" && touch "$STATE_DIR/stop-$1"
+  pid=$(session_pid "$1") || { RUNNER_ERR="session is not running on this machine"; return 1; }
+  t=$(tmux_of "$pid") || { RUNNER_ERR="not in tmux: it stops at its next tool call"; return 1; }
+  env -u TMUX tmux send-keys -t "=$t:" Escape 2>/dev/null || { RUNNER_ERR="tmux could not reach $t"; return 1; }
+  rm -f "$STATE_DIR/stop-$1"
   return 0
 }
 # A wake only comes for an agent the server sees offline. If its Claude session still runs in tmux and is not working
