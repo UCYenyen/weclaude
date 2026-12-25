@@ -14,6 +14,9 @@ const CLIENT_DIR = process.env.CLIENT_DIR || '/client'; // a checkout of the wec
 
 app.onError((err, c) => { console.error(err); return c.text('Server error\n', 500); });
 app.get('/healthz', (c) => c.text('ok'));
+// Versioned URLs (?v=, changed on every deploy) are cached for good; the rest, such as the modules app.js
+// imports (icons.js, office.js), are checked with the server each time so a deploy reaches them at once.
+app.use('/static/*', async (c, next) => { await next(); if (c.res.ok) c.res.headers.set('Cache-Control', c.req.query('v') ? 'public, max-age=31536000, immutable' : 'no-cache'); });
 app.use('/static/*', serveStatic({ root: './public', rewriteRequestPath: (p) => p.replace(/^\/static/, '') }));
 
 app.route('/api', api);

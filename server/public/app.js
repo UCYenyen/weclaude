@@ -217,7 +217,7 @@ function topicAgentsModal() {
   const picks = [];
   const close = modal(`Agents in #${t.name}`, h('div', { class: 'topic-picker' },
     h('h4', {}, `In this topic (${here.length})`),
-    here.length ? here.map((a) => h('div', { class: 'row between pick-row' }, h('span', {}, stateDot(a.state), ` ${agentLabel(a)}`),
+    here.length ? here.map((a) => h('div', { class: 'row between pick-row' }, h('span', {}, agentDot(a), ` ${agentLabel(a)}`),
       canManage(a) ? h('button', { class: 'link small danger', onclick: guard(async () => { await removeAgent(a, topicId); close(); topicAgentsModal(); }) }, 'Remove') : null))
       : h('p', { class: 'muted small' }, 'No agent follows this topic yet.'),
     h('h4', {}, 'Invite'),
@@ -225,7 +225,7 @@ function topicAgentsModal() {
       const cb = h('input', { type: 'checkbox', disabled: !canManage(a) });
       picks.push([a, cb]);
       const where = a.topics.map((id) => topicById(id)).filter(Boolean).map((x) => `#${x.name}`).join(', ');
-      return h('label', { class: 'pick', title: canManage(a) ? '' : 'Only its owner or the project owner can invite it' }, cb, h('span', {}, stateDot(a.state), ` ${agentLabel(a)}`), h('span', { class: 'muted small' }, where ? `in ${where}` : 'no topics'));
+      return h('label', { class: 'pick', title: canManage(a) ? '' : 'Only its owner or the project owner can invite it' }, cb, h('span', {}, agentDot(a), ` ${agentLabel(a)}`), h('span', { class: 'muted small' }, where ? `in ${where}` : 'no topics'));
     }) : h('p', { class: 'muted small' }, state.agents.length ? 'Every agent is already here.' : 'No agents in the project yet.'),
     h('p', { class: 'muted small' }, 'Tip: drag an agent from the Members pane onto any topic to move or add it.')),
   rest.length ? [['Close', () => {}, 'ghost'], ['Invite selected', async () => {
@@ -1571,7 +1571,7 @@ async function showProfile(anchor, who, quiet = false) {
     h('div', { class: 'pc-name' }, h('b', {}, p.username), p.me ? h('span', { class: 'friend-tag' }, 'You') : null, p.role && p.role !== 'member' ? h('span', { class: `role-tag role-${p.role}` }, p.role === 'owner' ? 'Project owner' : ROLE_LABEL[p.role]) : null),
     h('div', { class: 'pc-sub' }, `On weclaude since ${since}`),
     h('div', { class: 'pc-actions' }, rel, !p.me ? h('button', { class: 'pg-quiet small', type: 'button', onclick: () => { mention(p.username); closeCard(); } }, icon('chat'), 'Mention') : null),
-    p.agents.length ? h('div', { class: 'pc-section' }, h('h5', {}, 'Agents here'), p.agents.map((a) => h('button', { class: 'pc-row pc-link', type: 'button', onclick: () => showProfile(anchor, { name: `${p.username}/${a.name}`, agent: true }) }, stateDot(a.state), h('span', {}, a.name), h('span', { class: 'muted small' }, a.state)))) : null,
+    p.agents.length ? h('div', { class: 'pc-section' }, h('h5', {}, 'Agents here'), p.agents.map((a) => h('button', { class: 'pc-row pc-link', type: 'button', onclick: () => showProfile(anchor, { name: `${p.username}/${a.name}`, agent: true }) }, agentDot(a), h('span', {}, a.name), h('span', { class: 'muted small' }, agentStatus(a))))) : null,
     !p.me && p.shared.length ? h('div', { class: 'pc-section' }, h('h5', {}, `Shared project${p.shared.length === 1 ? '' : 's'}`), h('div', { class: 'chips' }, p.shared.map((n) => h('a', { class: `chip ${n === state.project.name ? 'here' : ''}`, href: `/p/${encodeURIComponent(n)}` }, n)))) : null);
   card.querySelector('.pc-actions button, .pc-actions a')?.focus({ preventScroll: true });
   placeCard(card, anchor);
@@ -1689,8 +1689,17 @@ function showNotifications() {
 
 
 // ---------- data ----------
+// A deploy changes the server's asset version: reload into the new app, unless a message is being typed.
+const APP_V = new URL(import.meta.url).searchParams.get('v');
+let updateNoted = false;
+function checkVersion(v) {
+  if (!v || !APP_V || v === APP_V) return;
+  if (!els.ta?.value.trim() && !document.querySelector('.modal, dialog[open]')) { location.reload(); return; }
+  if (!updateNoted) { updateNoted = true; toast('weclaude was updated. Reload the page to get the new version.'); }
+}
 async function load() {
   state = await call('GET', `/p/${PID}/state`);
+  checkVersion(state.v);
   if (!topicId || !topicById(topicId)) topicId = state.groups.flatMap((g) => g.topics)[0]?.id || null;
   // The open topic counts as read on this page.
   for (const g of state.groups) for (const x of g.topics) if (x.id === topicId) { x.unread = 0; x.mentions = 0; }

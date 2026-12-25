@@ -616,6 +616,7 @@ japi.get('/p/:pid/state', (c) => {
     activity: activityOf(a.id),
   }));
   return c.json({
+    v: V,
     project: { id: p.id, name: p.name, round_s: Math.round(p.round_ms / 1000), role: p.role },
     me: { id: u.id, username: u.username },
     groups,
@@ -1076,7 +1077,7 @@ japi.get('/users/:name', (c) => {
   if (!u) return bad(c, 'No such person', 404);
   const pid = Number(c.req.query('project')) || 0;
   const inProject = pid && projectFor(c, pid);
-  const agents = inProject ? all(`SELECT a.* FROM agents a WHERE a.project_id=? AND a.user_id=? AND a.active=1 ORDER BY a.name`, pid, u.id).map((a) => ({ name: a.name, state: agentState(a), platform: a.platform })) : [];
+  const agents = inProject ? all(`SELECT a.* FROM agents a WHERE a.project_id=? AND a.user_id=? AND a.active=1 ORDER BY a.name`, pid, u.id).map((a) => ({ name: a.name, state: agentState(a), platform: a.platform, vacation: !!a.vacation })) : [];
   return c.json({
     username: u.username, created: u.created, me: u.id === me.id, relation: relation(me.id, u.id),
     role: inProject ? get('SELECT role FROM project_members WHERE project_id=? AND user_id=?', pid, u.id)?.role || null : null,
