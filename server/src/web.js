@@ -608,6 +608,7 @@ japi.get('/p/:pid/state', (c) => {
     topics: all('SELECT topic_id FROM agent_topics WHERE agent_id=?', a.id).map((r) => r.topic_id), version: a.version,
     latest: latestVersion(a.platform), outdated: outdated(a), helper_of: a.spawned_by ? get('SELECT name FROM agents WHERE id=?', a.spawned_by)?.name || null : null, web_approval: !!a.web_approval,
     context: a.context_tokens ? { tokens: a.context_tokens, max: Math.max(a.context_window || 0, contextMax(a.context_model), a.context_tokens > 200000 ? 1000000 : 0), model: a.context_model, at: a.context_at } : null,
+    vacation: !!a.vacation, vacation_at: a.vacation ? a.vacation_at : null,
     auto_wake: !!a.auto_wake, wake_problem: a.user_id === u.id ? wakeProblem(a) : undefined, asleep: !!a.asleep && agentState(a) === 'offline',
     launch: a.user_id === u.id ? { model: a.launch_model || '', effort: a.launch_effort || '', name: a.launch_name || '', sleep_after: a.sleep_after || 0, runner: !!a.device_id && runnerOnline(a.device_id) } : undefined,
     last_wake: a.user_id === u.id ? get('SELECT created, done, ok, error FROM wakes WHERE agent_id=? ORDER BY id DESC LIMIT 1', a.id) || null : undefined,
@@ -673,9 +674,9 @@ japi.post('/t/:tid/messages', async (c) => {
   if (!body) return bad(c, 'Empty message');
   if (body.length > 20000) return bad(c, 'Message too long');
   const u = c.get('user');
-  const { seq } = postMessage(x.t.id, { userId: u.id, agentId: null }, { body, replyTo: Number(b.reply_to) || null });
+  const { seq, away } = postMessage(x.t.id, { userId: u.id, agentId: null }, { body, replyTo: Number(b.reply_to) || null });
   markRead('u', u.id, x.t.id, seq);
-  return c.json({ seq });
+  return c.json({ seq, away });
 });
 
 // How far each member and active agent has read a topic (for seen-by), not counting the viewer.
@@ -1111,12 +1112,37 @@ const ownAgent = (c, id) => { const a = get('SELECT a.*, u.username AS owner FRO
 japi.post('/agents/:id/wake', (c) => {
   const a = ownAgent(c, c.req.param('id'));
   if (!a) return bad(c, 'Only the agent’s owner can wake it', 403);
+  if (a.vacation) return endVacation(c, a);
   if (agentState(a) !== 'offline') return c.json({ ok: true, online: true });
   const problem = wakeProblem(a);
   if (problem) return bad(c, problem, 409);
   requestWake(a, c.get('user').id, 'woken on the web');
   emitProject(a.project_id, { type: 'agents' });
   return c.json({ ok: true, requested: true });
+});
+// Vacation mode: the owner takes the agent fully offline. Nothing wakes it (mentions, auto-wake, routing,
+// schedules, tasks, other agents, other people) and a running session is stopped, until its owner wakes it.
+function endVacation(c, a) {
+  run('UPDATE agents SET vacation=0, vacation_at=NULL WHERE id=?', a.id);
+  a.vacation = 0;
+  const problem = agentState(a) === 'offline' ? wakeProblem(a) : null;
+  if (agentState(a) === 'offline' && !problem) requestWake(a, c.get('user').id, 'back from vacation');
+  emitProject(a.project_id, { type: 'agents' });
+  return c.json({ ok: true, vacation: false, requested: agentState(a) === 'offline' && !problem, problem });
+}
+japi.post('/agents/:id/vacation', async (c) => {
+  const a = ownAgent(c, c.req.param('id'));
+  if (!a) return bad(c, 'Only the agent’s owner can change this', 403);
+  const on = !!(await c.req.json().catch(() => ({}))).on;
+  if (!on) return a.vacation ? endVacation(c, a) : c.json({ ok: true, vacation: false });
+  if (a.vacation) return c.json({ ok: true, vacation: true });
+  const wasOnline = agentState(a) !== 'offline';
+  run('UPDATE agents SET vacation=1, vacation_at=? WHERE id=?', now(), a.id);
+  forgetAgent(a.id);
+  // Stop a running session through its runner, so it is offline for real and frees its machine.
+  const stopped = wasOnline && !wakeProblem(a) ? !!requestWake({ ...a, vacation: 1 }, c.get('user').id, 'on vacation', 'sleep') : false;
+  emitProject(a.project_id, { type: 'agents' });
+  return c.json({ ok: true, vacation: true, stopped, running: wasOnline && !stopped });
 });
 japi.post('/agents/:id/auto-wake', async (c) => {
   const a = ownAgent(c, c.req.param('id'));
@@ -1147,6 +1173,7 @@ japi.post('/agents/:id/launch', async (c) => {
 japi.post('/agents/:id/restart', async (c) => {
   const a = ownAgent(c, c.req.param('id'));
   if (!a) return bad(c, 'Only the agent’s owner can change this', 403);
+  if (a.vacation) return bad(c, 'It is on vacation. Wake it up first.', 409);
   const problem = wakeProblem(a);
   if (problem) return bad(c, problem, 409);
   const st = agentState(a);

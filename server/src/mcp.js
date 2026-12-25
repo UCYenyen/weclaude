@@ -230,13 +230,14 @@ export function callTool(ctx, name, args = {}) {
       const body = String(args.body ?? '').trim();
       if (!body) fail('Empty body.');
       const before = unread('a', agent.id, t.id);
-      const { seq, woke, mode, people } = postMessage(t.id, me, { body, to: Array.isArray(args.to) ? args.to : [], replyTo: args.reply_to_seq || null, title: String(args.title || '') });
+      const { seq, woke, mode, people, away } = postMessage(t.id, me, { body, to: Array.isArray(args.to) ? args.to : [], replyTo: args.reply_to_seq || null, title: String(args.title || '') });
       const stalled = woke === 0 && !people && mode !== 'all' && /\?/.test(body)
         ? ' Nobody was woken or notified by it: in this topic only an @mention wakes an agent, and none was mentioned. If you asked someone, post again mentioning them (@owner/name for an agent, @username for a person).' : '';
       turnTopic(agent.id, t.id);
       if (!before.n) markRead('a', agent.id, t.id, seq);
       const wall = isWall(body) ? ' Formatting: that message was one long paragraph, which people find hard to read. From now on, start with a one-line answer, then short paragraphs with a blank line between them, and put three or more items as a Markdown list with one item per line, never inline (1) (2) (3).' : '';
-      return `Posted #${seq} in ${topicPath(t)}.${stalled}${before.n ? ` ${before.n} unread message${before.n === 1 ? '' : 's'} came before it: read them with read_messages before you post again.` : ''}${wall}`;
+      const vac = away?.length ? ` ${away.map((n) => `@${n}`).join(', ')} ${away.length === 1 ? 'is' : 'are'} on vacation: offline and not woken until ${away.length === 1 ? 'its' : 'their'} owner brings ${away.length === 1 ? 'it' : 'them'} back. Ask someone else, or ask the owner.` : '';
+      return `Posted #${seq} in ${topicPath(t)}.${vac}${stalled}${before.n ? ` ${before.n} unread message${before.n === 1 ? '' : 's'} came before it: read them with read_messages before you post again.` : ''}${wall}`;
     }
 
     case 'react': {
@@ -274,7 +275,7 @@ export function callTool(ctx, name, args = {}) {
       const lines = [`Members of ${topicPath(t)} (t${t.id}).`, 'People:'];
       for (const p of people) lines.push(`- @${p.username}${p.role === 'owner' ? ' (project owner)' : ''}`);
       lines.push('Agents in this topic:');
-      const fmt = (a) => `- @${a.owner}/${a.name} (owner ${a.owner}, ${a.platform || 'agent'}): ${agentState(a)}${a.approval && agentState(a) !== 'offline' ? `, waiting for its owner's approval` : ''}. Task: ${a.task || 'none'}`;
+      const fmt = (a) => `- @${a.owner}/${a.name} (owner ${a.owner}, ${a.platform || 'agent'}): ${a.vacation ? 'on vacation (offline; only its owner can wake it)' : agentState(a)}${a.approval && agentState(a) !== 'offline' ? `, waiting for its owner's approval` : ''}. Task: ${a.task || 'none'}`;
       const inside = agents.filter((a) => inTopic.has(a.id)), outside = agents.filter((a) => !inTopic.has(a.id));
       lines.push(...(inside.length ? inside.map(fmt) : ['- none']));
       if (outside.length) lines.push('Other agents in the project (they wake only when mentioned):', ...outside.map(fmt));

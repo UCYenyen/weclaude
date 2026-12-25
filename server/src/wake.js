@@ -45,7 +45,9 @@ export function launchArgs(a) {
 }
 export const SLEEP_AFTER = [0, 15, 30, 60, 120, 240];
 // kind: 'wake' resumes the session, 'sleep' stops an idle one, 'restart' does both so new settings apply.
+// An agent on vacation is never woken or restarted; only its owner ends the vacation (POST /agents/:id/vacation).
 export function requestWake(a, byUser, reason, kind = 'wake', topicId = null) {
+  if (a.vacation && kind !== 'sleep') return null;
   if (kind !== 'sleep') expectTurn(a.id, topicId, byUser ? 'person' : null);
   const open = get('SELECT id FROM wakes WHERE agent_id=? AND done IS NULL AND created>?', a.id, now() - 10 * 60 * 1000);
   if (open) return open.id;

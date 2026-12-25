@@ -31,8 +31,9 @@ const rounds = new Map();     // topicId -> {woken:Set, delivered:Map<agentId,ms
 
 const agentRow = (id) => get('SELECT a.*, u.username AS owner FROM agents a JOIN users u ON u.id=a.user_id WHERE a.id=?', id);
 
+// An agent on vacation counts as offline everywhere, whatever its session is doing: nothing reaches it.
 export function agentState(a) {
-  if (!a || !a.active) return 'offline';
+  if (!a || !a.active || a.vacation) return 'offline';
   if (watchers.get(a.id)?.size) return a.state === 'thinking' && now() - a.state_at < OFFLINE_THINKING_MS ? 'thinking' : 'idle';
   if (a.state === 'thinking' && now() - a.state_at < OFFLINE_THINKING_MS) return 'thinking';
   return 'offline';
@@ -94,7 +95,8 @@ export function postMessage(topicId, author, { body = '', to = [], replyTo = nul
   }
   emitProject(t.project_id, { type: 'message', topic: topicId, seq: msg.seq });
   if (targets) { logWakes(t, targets); queueWakes(topicId, targets.recipients); }
-  return { ...msg, woke: targets ? targets.recipients.size : null, mode: targets?.mode || t.wake_mode || 'smart', people: mentions.users.size };
+  const away = [...mentions.agents].map(agentRow).filter((a) => a?.vacation).map((a) => `${a.owner}/${a.name}`);
+  return { ...msg, away, woke: targets ? [...targets.recipients.keys()].filter((id) => !agentRow(id)?.vacation).length : null, mode: targets?.mode || t.wake_mode || 'smart', people: mentions.users.size };
 }
 
 // ---------- who a message wakes ----------
@@ -105,7 +107,7 @@ export function postMessage(topicId, author, { body = '', to = [], replyTo = nul
 const STOP = new Set('that this with have from your what when will would could should there their about which them they into just like also then than were been does here only some more make need want please can you the and for are but not all any how why who our its'.split(' '));
 const words = (s) => new Set(String(s || '').toLowerCase().replace(/```[\s\S]*?```/g, ' ').match(/[a-z0-9][a-z0-9_-]{3,}/g)?.filter((w) => !STOP.has(w)) || []);
 export function wakeTargets(t, author, mentions, { body = '', replyTo = null, kind = 'message' } = {}) {
-  const inTopic = all('SELECT at.agent_id AS id FROM agent_topics at JOIN agents a ON a.id=at.agent_id WHERE at.topic_id=? AND a.active=1', t.id).map((r) => r.id).filter((id) => id !== author.agentId);
+  const inTopic = all('SELECT at.agent_id AS id FROM agent_topics at JOIN agents a ON a.id=at.agent_id WHERE at.topic_id=? AND a.active=1 AND IFNULL(a.vacation,0)=0', t.id).map((r) => r.id).filter((id) => id !== author.agentId);
   const recipients = new Map();
   const mode = t.wake_mode || 'smart';
   if (mode === 'all') for (const id of inTopic) recipients.set(id, false);
@@ -153,11 +155,11 @@ export function rerouteMessage(topicId, seq, target) {
   const meta = m.meta ? JSON.parse(m.meta) : {};
   const recipients = new Map();
   if (target === 'all') {
-    for (const r of all('SELECT at.agent_id AS id FROM agent_topics at JOIN agents a ON a.id=at.agent_id WHERE at.topic_id=? AND a.active=1', topicId)) if (r.id !== meta.routed?.agent) recipients.set(r.id, 'routed');
+    for (const r of all('SELECT at.agent_id AS id FROM agent_topics at JOIN agents a ON a.id=at.agent_id WHERE at.topic_id=? AND a.active=1 AND IFNULL(a.vacation,0)=0', topicId)) if (r.id !== meta.routed?.agent) recipients.set(r.id, 'routed');
     meta.routed = { ...(meta.routed || {}), all: true };
   } else {
     const a = agentRow(Number(target));
-    if (!a?.active) return null;
+    if (!a?.active || a.vacation) return null;
     recipients.set(a.id, 'routed');
     meta.routed = { agent: a.id, name: a.name, why: 'chosen by hand' };
   }
@@ -205,6 +207,7 @@ function queueWakes(topicId, recipients) {
   if (!p) pending.set(topicId, (p = new Map()));
   for (const [agentId, mention] of recipients) {
     const a = agentRow(agentId);
+    if (a?.vacation) continue; // on vacation: nothing queued, no auto-wake; it reads its unread when its owner wakes it
     if (!online(a)) {
       // An offline agent reads its unread messages when its session starts again; one that opted in is woken when mentioned.
       if (mention && a?.active && a.auto_wake && !wakeProblem(a)) requestWake(a, null, 'mentioned', 'wake', topicId);
@@ -276,6 +279,7 @@ export function tryDeliver(agentId) {
   if (!ws?.size) return;
   const a = agentRow(agentId);
   if (!a?.active) return;
+  if (a.vacation) { released.delete(agentId); directLines.delete(agentId); return; }
   if (a.state === 'thinking' && now() - a.state_at < OFFLINE_THINKING_MS) return;
   const line = wakeLine(agentId);
   if (!line) return;
@@ -294,6 +298,7 @@ export function tryDeliver(agentId) {
 }
 
 export function wakeDirect(agentId, text) {
+  if (get('SELECT vacation FROM agents WHERE id=?', agentId)?.vacation) return;
   const l = directLines.get(agentId) || [];
   l.push(text);
   directLines.set(agentId, l);
@@ -335,7 +340,7 @@ export function roundInfo(topicId) {
 // its machine's runner once it has been idle that long. Auto-wake brings it back when someone mentions it.
 setInterval(() => {
   for (const a of all(`SELECT a.*, u.username AS owner FROM agents a JOIN users u ON u.id=a.user_id
-      WHERE a.active=1 AND a.sleep_after>0 AND a.auto_wake=1 AND a.platform IN ('CLAUDE_CODE','ANTIGRAVITY') AND IFNULL(a.asleep,0)=0 AND a.state='idle' AND a.approval IS NULL AND a.state_at<?`, now() - 15 * 60 * 1000)) {
+      WHERE a.active=1 AND IFNULL(a.vacation,0)=0 AND a.sleep_after>0 AND a.auto_wake=1 AND a.platform IN ('CLAUDE_CODE','ANTIGRAVITY') AND IFNULL(a.asleep,0)=0 AND a.state='idle' AND a.approval IS NULL AND a.state_at<?`, now() - 15 * 60 * 1000)) {
     if (now() - a.state_at < a.sleep_after * 60 * 1000 || agentState(a) !== 'idle' || wakeProblem(a)) continue;
     if (get("SELECT 1 FROM approvals WHERE agent_id=? AND decided IS NULL AND created>?", a.id, now() - 10 * 60 * 1000)) continue;
     requestWake(a, null, `idle for ${Math.round((now() - a.state_at) / 60000)} minutes`, 'sleep');

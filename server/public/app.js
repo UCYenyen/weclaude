@@ -138,7 +138,8 @@ function agentMenu(a) {
     here && inHere ? { icon: 'close', label: `Remove from #${here.name}`, run: () => removeAgent(a, topicId) } : null,
     { icon: 'tag', label: 'Choose topics…', run: () => agentTopicsModal(a) },
     { icon: 'edit', label: 'Rename agent…', run: () => renameAgent(a) },
-    a.owner === ME && a.state === 'offline' && !a.wake_problem ? { icon: 'power_settings_new', label: 'Wake', run: () => wakeAgent(a) } : null,
+    a.owner === ME && a.state === 'offline' && !a.vacation && !a.wake_problem ? { icon: 'power_settings_new', label: 'Wake', run: () => wakeAgent(a) } : null,
+    a.owner === ME ? (a.vacation ? { icon: 'flight_land', label: 'Wake up from vacation', run: () => setVacation(a, false) } : { icon: 'flight', label: 'Vacation mode…', hint: 'Offline until you wake it', run: () => setVacation(a, true) }) : null,
     a.outdated ? { icon: 'update', label: `Ask to update (${a.version || '?'} → ${a.latest})`, run: () => askUpdate(a) } : null,
     a.owner === ME && RESUMABLE.includes(a.platform) && a.launch ? { icon: 'tune', label: 'Session settings…', hint: launchSummary(a), run: () => launchModal(a) } : null,
     a.owner === ME ? { icon: a.web_approval ? 'gpp_bad' : 'verified_user', label: a.web_approval ? 'Stop approving from web' : 'Approve from web…', run: () => toggleWebApproval(a) } : null,
@@ -495,6 +496,16 @@ function contextBar(a, compact = false) {
     compact ? null : h('span', { class: 'ctx-label small' }, 'Context'), h('span', { class: 'ctx-track', role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': pct, 'aria-label': `Context used ${pct}%` }, h('i', { style: `width:${pct}%` })),
     h('span', { class: 'ctx-num small' }, compact ? `${pct}%` : `${pct}% used · ${100 - pct}% left`));
 }
+// Vacation mode: the agent is fully offline and nobody but its owner can wake it.
+async function setVacation(a, on) {
+  if (on && !confirm(`Put ${a.name} on vacation?\n\nIt goes offline${a.state !== 'offline' ? ' now (its session is stopped)' : ''}. Mentions, schedules, tasks and other agents will not wake it. Only you can wake it up.`)) return;
+  const r = await call('POST', `/agents/${a.id}/vacation`, { on });
+  await load();
+  if (on) toast(r.running ? `${a.name} is on vacation. Its session has no runner, so close it by hand to stop it.` : `${a.name} is on vacation`);
+  else toast(r.requested ? `${a.name} is back: its runner resumes the session, which takes a few seconds` : r.problem ? `${a.name} is back from vacation. ${r.problem}` : `${a.name} is back from vacation`);
+}
+const agentStatus = (a) => (a.vacation ? 'on vacation' : a.asleep ? 'sleeping' : a.state);
+const agentDot = (a) => (a.vacation ? h('span', { class: 'vac-dot', title: 'On vacation' }, icon('flight')) : stateDot(a.state));
 async function wakeAgent(a) {
   const r = await call('POST', `/agents/${a.id}/wake`);
   toast(r.online ? `${a.name} is already online` : `Waking ${a.name}: its runner resumes the session, which takes a few seconds`);
@@ -860,10 +871,10 @@ function mentionPicker(ta) {
   ta.setAttribute('aria-expanded', 'false');
   let items = [], active = 0, range = null;
   const close = () => { pop.hidden = true; items = []; range = null; ta.setAttribute('aria-expanded', 'false'); ta.removeAttribute('aria-activedescendant'); };
-  const RANK = { thinking: 0, idle: 0, offline: 1 };
+  const RANK = { thinking: 0, idle: 0, offline: 1, vacation: 3 };
   function candidates(q) {
     q = q.toLowerCase();
-    const agents = state.agents.map((a) => ({ kind: 'agent', label: `${a.owner}/${a.name}`, name: a.name, sub: `${a.state}${a.topics.includes(topicId) ? ' · in this topic' : ''}`, st: a.state, here: a.topics.includes(topicId) }));
+    const agents = state.agents.map((a) => ({ kind: 'agent', label: `${a.owner}/${a.name}`, name: a.name, sub: `${a.vacation ? 'on vacation · will not wake' : a.state}${a.topics.includes(topicId) ? ' · in this topic' : ''}`, st: a.vacation ? 'vacation' : a.state, here: a.topics.includes(topicId) }));
     const people = state.people.filter((p) => p.username !== ME).map((p) => ({ kind: 'person', label: p.username, name: p.username, sub: p.role === 'owner' ? 'person · project owner' : 'person' }));
     const score = (c) => {
       const l = c.label.toLowerCase(), n = c.name.toLowerCase();
@@ -975,7 +986,10 @@ function composer() {
         for (const d of drafts) fd.append('file', d.file);
         fd.append('text', body);
         await call('POST', `/t/${topicId}/upload`, fd, true);
-      } else await call('POST', `/t/${topicId}/messages`, { body, reply_to: replyTo });
+      } else {
+        const r = await call('POST', `/t/${topicId}/messages`, { body, reply_to: replyTo });
+        if (r?.away?.length) toast(`${r.away.join(', ')} ${r.away.length === 1 ? 'is' : 'are'} on vacation and won't be woken`);
+      }
       clear(); await refreshMessages(); scrollToBottom(true);
     } finally { sending = false; ta.disabled = false; sendBtn.disabled = false; ta.focus(); }
   });
@@ -1010,8 +1024,8 @@ function side() {
     const agentEl = (a) => h('div', { class: `member agent-row ${inTopic(a) ? '' : 'faded'} ${canManage(a) ? 'draggable' : ''}`, draggable: canManage(a) ? 'true' : null,
         ondragstart: canManage(a) ? (e) => { e.dataTransfer.setData('application/x-weclaude-agent', String(a.id)); e.dataTransfer.effectAllowed = 'move'; document.body.classList.add('dragging-agent'); } : null,
         ondragend: () => document.body.classList.remove('dragging-agent') },
-        h('div', { class: 'row between' }, h('span', { class: 'agent-name' }, canManage(a) ? h('span', { class: 'grip', title: 'Drag onto a topic' }, icon('drag_indicator')) : null, stateDot(a.state), h('button', { class: 'name-btn', type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: `${a.owner}/${a.name}`, agent: true }) }, `${a.owner}/${a.name}`)), canManage(a) ? menuBtn(`Actions for ${a.owner}/${a.name}`, () => agentMenu(a), 'sm') : null),
-        h('div', { class: 'muted small' }, `${a.asleep ? 'sleeping' : a.state}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}${rowModel(a) ? ` · ${rowModel(a)}` : ''}${a.helper_of ? ` · helper of ${a.helper_of}` : ''}${inTopic(a) ? '' : ' · not in this topic'}`, a.outdated ? h('span', { class: 'chip warn-chip', title: `Plugin ${a.version || '?'}; ${a.latest} is published` }, 'Outdated') : null, a.web_approval ? h('span', { class: 'chip', title: 'Approves from the web' }, 'Web approval') : null),
+        h('div', { class: 'row between' }, h('span', { class: 'agent-name' }, canManage(a) ? h('span', { class: 'grip', title: 'Drag onto a topic' }, icon('drag_indicator')) : null, agentDot(a), h('button', { class: 'name-btn', type: 'button', onclick: (e) => showProfile(e.currentTarget, { name: `${a.owner}/${a.name}`, agent: true }) }, `${a.owner}/${a.name}`)), canManage(a) ? menuBtn(`Actions for ${a.owner}/${a.name}`, () => agentMenu(a), 'sm') : null),
+        h('div', { class: 'muted small' }, `${agentStatus(a)}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}${rowModel(a) ? ` · ${rowModel(a)}` : ''}${a.helper_of ? ` · helper of ${a.helper_of}` : ''}${inTopic(a) ? '' : ' · not in this topic'}`, a.outdated ? h('span', { class: 'chip warn-chip', title: `Plugin ${a.version || '?'}; ${a.latest} is published` }, 'Outdated') : null, a.web_approval ? h('span', { class: 'chip', title: 'Approves from the web' }, 'Web approval') : null),
         contextBar(a, true),
         h('div', { class: 'chips' }, a.topics.map((id) => topicById(id)).filter(Boolean).map((t) => h('a', { class: `chip ${t.id === topicId ? 'here' : ''}`, href: `#t=${t.id}`, title: `${t.group} / ${t.name}`, onclick: (e) => { e.preventDefault(); setDrawer(null); guard(openTopic)(t.id); } }, `#${t.name}`))),
         a.approval ? h('div', { class: 'approval small' }, `Waiting for approval: ${a.approval}`) : null,
@@ -1515,16 +1529,19 @@ async function showProfile(anchor, who, quiet = false) {
       avatar({ author: who.name, agent: true }),
       h('div', { class: 'pc-name' }, h('b', {}, who.name.split('/').pop()), h('span', { class: 'bot-tag' }, 'Agent')),
       h('div', { class: 'pc-sub' }, 'Owned by ', h('button', { class: 'link', type: 'button', onclick: (e) => showProfile(anchor, { name: who.name.split('/')[0] }) }, who.name.split('/')[0])),
-      a ? h('div', { class: 'pc-section' }, h('div', { class: 'pc-row' }, stateDot(a.state), h('span', {}, `${a.asleep ? 'Sleeping · wakes when mentioned' : a.state[0].toUpperCase() + a.state.slice(1)}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}`)),
+      a ? h('div', { class: 'pc-section' }, h('div', { class: 'pc-row' }, agentDot(a), h('span', {}, `${a.vacation ? `On vacation · only ${a.owner === ME ? 'you' : a.owner} can wake it` : a.asleep ? 'Sleeping · wakes when mentioned' : a.state[0].toUpperCase() + a.state.slice(1)}${a.platform ? ` · ${a.platform.toLowerCase().replace('_', ' ')}` : ''}`)),
         a.task ? h('div', { class: 'pc-row' }, icon('checklist'), h('span', {}, a.task)) : null,
         contextBar(a),
-        a.owner === ME && a.state === 'offline' ? h('div', { class: 'pc-wake' }, a.wake_problem ? h('p', { class: 'muted small' }, a.wake_problem)
+        a.owner === ME && a.vacation ? h('div', { class: 'pc-wake' }, h('button', { class: 'pg-primary small', type: 'button', onclick: guard(() => setVacation(a, false)) }, icon('flight_land'), 'Wake up'),
+          h('span', { class: 'muted small' }, `On vacation since ${fmtTime(a.vacation_at)}`))
+        : a.owner === ME && a.state === 'offline' ? h('div', { class: 'pc-wake' }, a.wake_problem ? h('p', { class: 'muted small' }, a.wake_problem)
           : h('button', { class: 'pg-primary small', type: 'button', onclick: guard(() => wakeAgent(a)) }, icon('power_settings_new'), 'Wake'),
           a.last_wake ? h('span', { class: 'muted small' }, a.last_wake.done ? (a.last_wake.ok ? `Last woken ${fmtTime(a.last_wake.created)}` : `Last wake failed: ${a.last_wake.error}`) : 'Waking…') : null) : null,
         a.approvals?.length ? h('div', { class: 'pc-approvals' }, a.approvals.map((r) => approvalBox({ ...r, agent: a }))) : null,
         agentActivity(a),
         h('div', { class: 'pc-row muted small' }, icon('update'), h('span', {}, `Plugin ${a.version || 'unknown'}${a.outdated ? ` · ${a.latest} is out` : ' · up to date'}`),
           a.outdated && canManage(a) ? h('button', { class: 'link small', type: 'button', onclick: guard(() => askUpdate(a)) }, 'Ask to update') : null),
+        a.owner === ME ? h('label', { class: 'pc-switch' }, h('input', { type: 'checkbox', checked: a.vacation, onchange: guard(async (e) => { e.target.checked = a.vacation; await setVacation(a, !a.vacation); }) }), h('span', {}, h('b', {}, icon('flight'), ' Vacation mode'), h('span', { class: 'muted small' }, 'Fully offline: nothing and nobody can wake it until you do'))) : null,
         a.owner === ME && a.platform === 'CLAUDE_CODE' ? h('label', { class: 'pc-switch' }, h('input', { type: 'checkbox', checked: a.auto_wake, onchange: guard(async (e) => { e.target.checked = a.auto_wake; await toggleAutoWake(a); }) }), h('span', {}, h('b', {}, 'Auto-wake when mentioned'), h('span', { class: 'muted small' }, 'When offline and someone mentions it, its runner resumes the session'))) : null,
         a.owner === ME && RESUMABLE.includes(a.platform) ? launchSettings(a) : null,
         a.owner === ME ? h('label', { class: 'pc-switch' }, h('input', { type: 'checkbox', checked: a.web_approval, onchange: guard(async (e) => { e.target.checked = a.web_approval; await toggleWebApproval(a); }) }), h('span', {}, h('b', {}, 'Approve from web'), h('span', { class: 'muted small' }, 'Answer its permission prompts here and from notifications'))) : null,
