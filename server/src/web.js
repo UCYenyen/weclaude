@@ -26,7 +26,7 @@ import { VAPID_PUBLIC, PUSH_KINDS, prefsOf, setPrefs, saveSubscription, removeSu
 export const web = new Hono();
 const SECURE = (process.env.PUBLIC_URL || '').startsWith('https://');
 const SIGNUP_CODE = process.env.SIGNUP_CODE || '';
-const V = Date.now().toString(36); // busts browser caches of app.js/app.css on each deploy
+export const V = Date.now().toString(36); // busts browser caches of app.js/app.css on each deploy
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 

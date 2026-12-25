@@ -2,18 +2,22 @@
 import { Hono } from 'hono';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, statSync, readFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { get, run, DATA_DIR } from './db.js';
 import { api, deviceUser } from './agent-api.js';
-import { web, currentUser } from './web.js';
+import { web, currentUser, V } from './web.js';
 
 const app = new Hono();
 const CLIENT_DIR = process.env.CLIENT_DIR || '/client'; // a checkout of the weclaude repo, for plugin self-update
 
 app.onError((err, c) => { console.error(err); return c.text('Server error\n', 500); });
 app.get('/healthz', (c) => c.text('ok'));
+// app.js imports its modules with the deploy's version, so caches in between (Cloudflare keeps unversioned
+// files for hours whatever the server says) never mix a new app.js with an old icons.js.
+const APP_JS = readFileSync('./public/app.js', 'utf8').replace(/from '\.\/(\w+)\.js';/g, `from './$1.js?v=${V}';`);
+app.get('/static/app.js', (c) => c.body(APP_JS, 200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': c.req.query('v') ? 'public, max-age=31536000, immutable' : 'no-cache' }));
 // Versioned URLs (?v=, changed on every deploy) are cached for good; the rest, such as the modules app.js
 // imports (icons.js, office.js), are checked with the server each time so a deploy reaches them at once.
 app.use('/static/*', async (c, next) => { await next(); if (c.res.ok) c.res.headers.set('Cache-Control', c.req.query('v') ? 'public, max-age=31536000, immutable' : 'no-cache'); });
