@@ -210,7 +210,14 @@ function queueWakes(topicId, recipients) {
     if (a?.vacation) continue; // on vacation: nothing queued, no auto-wake; it reads its unread when its owner wakes it
     if (!online(a)) {
       // An offline agent reads its unread messages when its session starts again; one that opted in is woken when mentioned.
-      if (mention && a?.active && a.auto_wake && !wakeProblem(a)) requestWake(a, null, 'mentioned', 'wake', topicId);
+      if (mention && a?.active && a.auto_wake && !wakeProblem(a)) {
+        requestWake(a, null, 'mentioned', 'wake', topicId);
+        // Held for the woken session: delivered when its wake stream connects, so it starts a turn on this message.
+        let r = released.get(agentId);
+        if (!r) released.set(agentId, (r = new Map()));
+        const cur = r.get(topicId) || { n: 0, mention: false, routed: false };
+        r.set(topicId, { n: cur.n + 1, mention: cur.mention || mention === true, routed: cur.routed || mention === 'routed' });
+      }
       continue;
     }
     const cur = p.get(agentId) || { n: 0, mention: false, routed: false };
